@@ -24,69 +24,27 @@ pub fn raw_model_id(model: &ModelInfo) -> &str {
 
 /// 将旧配置的裸模型 ID 迁移为 Provider 作用域 ID。
 ///
-/// 同时迁移各 Provider 的启用列表与当前选中模型。函数不丢弃任何模型、能力或
-/// Provider 配置，并且可在每次读写配置时安全调用。
+/// 保留有效的当前选择。旧配置曾允许停用所有模型，这种情况下回到首个可用模型。
 pub fn normalize_model_ids(config: &mut AppConfig) {
-    let previous_selected_id = config.selected_model_id.clone();
-    let previous_models: Vec<(String, String, String)> = config
-        .models
-        .iter()
-        .map(|model| {
-            (
-                model.provider_id.clone(),
-                model.id.clone(),
-                raw_model_id(model).to_string(),
-            )
-        })
-        .collect();
-
+    let previous = &config.selected_model_id;
+    let mut selected = None;
+    let mut raw_match = None;
+    let mut first = None;
     for model in &mut config.models {
-        let api_model_id = model
-            .api_model_id
-            .clone()
-            .unwrap_or_else(|| model.id.clone());
-        model.id = scoped_model_id(&model.provider_id, &api_model_id);
-        model.api_model_id = Some(api_model_id);
+        let raw = raw_model_id(model).to_owned();
+        let scoped = scoped_model_id(&model.provider_id, &raw);
+        if config.providers.iter().any(|p| p.id == model.provider_id) {
+            first.get_or_insert_with(|| scoped.clone());
+            if !previous.is_empty() && (*previous == model.id || *previous == scoped) {
+                selected.get_or_insert_with(|| scoped.clone());
+            } else if *previous == raw {
+                raw_match.get_or_insert_with(|| scoped.clone());
+            }
+        }
+        model.id = scoped;
+        model.api_model_id = Some(raw);
     }
-
-    for provider in &mut config.providers {
-        provider.enabled_model_ids = provider
-            .enabled_model_ids
-            .iter()
-            .map(|model_id| {
-                previous_models
-                    .iter()
-                    .find(|(provider_id, previous_id, raw_id)| {
-                        provider_id == &provider.id
-                            && (previous_id == model_id || raw_id == model_id)
-                    })
-                    .map(|(_, _, raw_id)| scoped_model_id(&provider.id, raw_id))
-                    .unwrap_or_else(|| scoped_model_id(&provider.id, model_id))
-            })
-            .collect();
-    }
-
-    if previous_selected_id.is_empty() {
-        return;
-    }
-
-    // 优先使用迁移前已存在的模型记录。这样同名模型来自多个 Provider 时，
-    // 保留旧版本按 models 顺序解析 selected_model_id 的行为。
-    if let Some((provider_id, _, raw_id)) = previous_models.iter().find(|(_, model_id, raw_id)| {
-        model_id == &previous_selected_id || raw_id == &previous_selected_id
-    }) {
-        config.selected_model_id = scoped_model_id(provider_id, raw_id);
-        return;
-    }
-
-    // selected_model_id 已是新格式时，确认它仍指向实际模型；无效值交给命令层校验。
-    if config
-        .models
-        .iter()
-        .any(|model| model.id == previous_selected_id)
-    {
-        config.selected_model_id = previous_selected_id;
-    }
+    config.selected_model_id = selected.or(raw_match).or(first).unwrap_or_default();
 }
 
 #[cfg(test)]
@@ -107,13 +65,13 @@ mod tests {
         }
     }
 
-    fn provider(id: &str, enabled_model_ids: Vec<&str>) -> ProviderConfig {
+    fn provider(id: &str) -> ProviderConfig {
         ProviderConfig {
             id: id.to_string(),
             name: id.to_string(),
             base_url: "https://example.com".to_string(),
             api_key: "key".to_string(),
-            enabled_model_ids: enabled_model_ids.into_iter().map(str::to_string).collect(),
+            catalog_synced: true,
             provider_type: "openai_compatible".to_string(),
             compat: None,
         }
@@ -125,11 +83,10 @@ mod tests {
             font_size: 14,
             theme: Theme::Light,
             hotkey: "CmdOrCtrl+J".to_string(),
-            providers: vec![
-                provider("openai", vec!["gpt-4o"]),
-                provider("relay", vec!["gpt-4o"]),
-            ],
+            send_with_modifier: false,
+            providers: vec![provider("openai"), provider("relay")],
             models: vec![model("openai", "gpt-4o"), model("relay", "gpt-4o")],
+            favorite_model_ids: Default::default(),
             selected_model_id: "gpt-4o".to_string(),
             auto_start: false,
             allowed_paths: vec![],
@@ -141,8 +98,6 @@ mod tests {
 
         assert_eq!(config.models[0].id, "openai::gpt-4o");
         assert_eq!(config.models[1].id, "relay::gpt-4o");
-        assert_eq!(config.providers[0].enabled_model_ids, ["openai::gpt-4o"]);
-        assert_eq!(config.providers[1].enabled_model_ids, ["relay::gpt-4o"]);
         assert_eq!(config.selected_model_id, "openai::gpt-4o");
         assert_eq!(raw_model_id(&config.models[1]), "gpt-4o");
         assert_eq!(config.models[0].api_model_id.as_deref(), Some("gpt-4o"));
@@ -154,8 +109,10 @@ mod tests {
             font_size: 14,
             theme: Theme::Light,
             hotkey: "CmdOrCtrl+J".to_string(),
-            providers: vec![provider("openai", vec!["openai::gpt-4o"])],
+            send_with_modifier: false,
+            providers: vec![provider("openai")],
             models: vec![model("openai", "openai::gpt-4o")],
+            favorite_model_ids: Default::default(),
             selected_model_id: "openai::gpt-4o".to_string(),
             auto_start: false,
             allowed_paths: vec![],
@@ -177,8 +134,10 @@ mod tests {
             font_size: 14,
             theme: Theme::Light,
             hotkey: "CmdOrCtrl+J".to_string(),
-            providers: vec![provider("openai", vec![raw_id])],
+            send_with_modifier: false,
+            providers: vec![provider("openai")],
             models: vec![model("openai", raw_id)],
+            favorite_model_ids: Default::default(),
             selected_model_id: raw_id.to_string(),
             auto_start: false,
             allowed_paths: vec![],
@@ -190,13 +149,28 @@ mod tests {
 
         assert_eq!(config.models[0].id, "openai::openai::special");
         assert_eq!(raw_model_id(&config.models[0]), raw_id);
-        assert_eq!(
-            config.providers[0].enabled_model_ids,
-            ["openai::openai::special"]
-        );
         assert_eq!(config.selected_model_id, "openai::openai::special");
         let once = serde_json::to_value(&config).unwrap();
         normalize_model_ids(&mut config);
         assert_eq!(serde_json::to_value(&config).unwrap(), once);
+    }
+
+    #[test]
+    fn legacy_empty_or_invalid_selection_uses_a_cached_model_with_a_provider() {
+        let mut config = AppConfig::default();
+        config.providers.push(provider("service"));
+        config.models = vec![
+            model("deleted", "obsolete"),
+            model("service", "first"),
+            model("service", "second"),
+        ];
+        normalize_model_ids(&mut config);
+        assert_eq!(config.selected_model_id, "service::first");
+        config.selected_model_id = "deleted::obsolete".into();
+        normalize_model_ids(&mut config);
+        assert_eq!(config.selected_model_id, "service::first");
+        config.selected_model_id = "service::second".into();
+        normalize_model_ids(&mut config);
+        assert_eq!(config.selected_model_id, "service::second");
     }
 }

@@ -25,11 +25,17 @@ pub struct AppConfig {
     pub theme: Theme, // 当前主题
     #[serde(default = "default_hotkey")]
     pub hotkey: String, // 全局快捷键字符串，如 "CmdOrCtrl+J"
+    /// 对话发送键。默认 Enter 发送，开启后用 macOS Command / Windows Alt + Enter 发送。
+    #[serde(default)]
+    pub send_with_modifier: bool,
     #[serde(default)]
     pub providers: Vec<ProviderConfig>, // 用户配置的所有 API 提供商
     // Vec<T> ≈ Java 的 ArrayList<T>，但栈上是指针
     #[serde(default)]
     pub models: Vec<super::message::ModelInfo>, // 已知模型列表（含 context_window 等）
+    /// 仅用于选择器的收藏分组。使用带服务商作用域的模型 ID，与当前选择无关。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub favorite_model_ids: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub selected_model_id: String, // UI 当前选中的模型 ID
     #[serde(default)]
@@ -74,8 +80,10 @@ impl Default for AppConfig {
         Self {
             theme: Theme::Light,
             hotkey: "CmdOrCtrl+J".into(),
+            send_with_modifier: false,
             providers: vec![],
             models: vec![],
+            favorite_model_ids: Default::default(),
             selected_model_id: String::new(),
             auto_start: false,
             font_size: DEFAULT_FONT_SIZE,
@@ -129,7 +137,9 @@ pub struct ProviderConfig {
     pub name: String,                   // 用户起的显示名
     pub base_url: String,               // API 基础 URL（如 https://api.openai.com）
     pub api_key: String,                // API 密钥（v0.1 明文存储，见 CLAUDE.md 约束 #9）
-    pub enabled_model_ids: Vec<String>, // 该 Provider 下用户勾选启用的模型
+    /// 旧版只缓存勾选过的模型。首次成功同步完整目录后不再自动迁移。
+    #[serde(default)]
+    pub catalog_synced: bool,
 
     // `#[serde(default = "default_provider_type")]`：
     //   反序列化时若 JSON 缺这个字段，调用下面的 default_provider_type() 函数取值
@@ -279,7 +289,7 @@ mod tests {
             name: "DeepSeek".into(),
             base_url: base_url.into(),
             api_key: api_key.into(),
-            enabled_model_ids: vec![],
+            catalog_synced: true,
             provider_type: "openai_compatible".into(),
             compat: None,
         }

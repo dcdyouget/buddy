@@ -212,12 +212,12 @@ mod tests {
         let dark = Theme::of(Appearance::Dark);
         assert_eq!(light.appearance, Appearance::Light);
         assert_eq!(dark.appearance, Appearance::Dark);
-        // v1 global.css：--bg-canvas 浅 #F3F1EE / 深 #181719
+        // v1 global.css：--bg-canvas 浅 #F3F1EE / 深 #171A19
         assert_eq!(hex(light.colors.bg_canvas), "#F3F1EE");
-        assert_eq!(hex(dark.colors.bg_canvas), "#181719");
-        // 品牌色两套主题相同
-        assert_eq!(hex(light.colors.buddy_primary), "#5B5FE9");
-        assert_eq!(light.colors.buddy_primary, dark.colors.buddy_primary);
+        assert_eq!(hex(dark.colors.bg_canvas), "#171A19");
+        // 暗底使用亮度更高的绿色
+        assert_eq!(hex(light.colors.buddy_primary), "#155B45");
+        assert_eq!(hex(dark.colors.buddy_primary), "#83CFAC");
     }
 
     #[test]
@@ -241,12 +241,12 @@ mod tests {
     }
 
     #[test]
-    fn typography_roles_match_v1_classes() {
+    fn typography_roles_use_regular_body_text() {
         use typography::*;
         // v1-final global.css:1574-1578
         assert_eq!((TITLE.size, TITLE.weight), (20.0, 600.0));
         assert_eq!((H3.size, H3.weight), (16.0, 600.0));
-        assert_eq!((BODY.size, BODY.weight, BODY.line_height), (14.0, 650.0, 1.5));
+        assert_eq!((BODY.size, BODY.weight, BODY.line_height), (14.0, 400.0, 1.5));
         assert_eq!(BODY_SM.size, 13.0);
         assert_eq!(CAPTION.size, 12.0);
         assert_eq!(TITLE.letter_spacing, -0.01);

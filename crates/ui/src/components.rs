@@ -100,10 +100,12 @@ impl TextTooltip {
 }
 
 impl Render for TextTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.buddy_theme();
         let c = theme.colors;
         div()
+            .max_w(window.viewport_size().width - px(m::SPACE_6))
+            .whitespace_normal()
             .px(px(m::SPACE_2))
             .py(px(m::SPACE_1))
             .rounded(px(m::RADIUS_SM))

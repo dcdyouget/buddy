@@ -5,7 +5,7 @@
 //! | 输入 | 处理 |
 //! |------|------|
 //! | 启动 | [`preload`] 读配置与最新一页历史（经 tokio），页面为 `empty`（不因已有历史自动进入对话） |
-//! | 输入区发送 | 空态页按 [`classify_empty_send`] 判定；其余页需有默认模型。`send_message_from_history(用户消息)` 经 [`chat_bridge::start_chat`] |
+//! | 输入区发送 | 紧凑和展开页统一按 [`classify_empty_send`] 判定。`send_message_from_history(用户消息)` 经 [`chat_bridge::start_chat`] |
 //! | engine 事件 | [`Conversation::apply_events`]；流式结束时按是否 401 落点（`noapikey` / `conversation`） |
 //! | 界面生成的提示消息（配额 / 服务器 / 网络） | 取走 `pending_saves` → `save_message`（v1 `saveMessage`） |
 //! | 历史分页 | [`Conversation::with_history_page`] + `load_messages`（读取前先把偏移换算为「最新一页」） |
@@ -20,7 +20,7 @@ use super::chat_page::{ChatPage, ToolActions};
 use super::composer::{Composer, ComposerEvent};
 use super::empty_page::{EmptyPage, EmptyPageEvent};
 use super::history_search::{HistorySearch, SearchEvent};
-use super::model_menu::{ModelMenu, menu_rows, open_model_menu};
+use super::model_menu::{MenuAction, ModelMenu, open_model_menu};
 use super::no_key_page::{NoKeyPage, NoKeyPageEvent};
 use super::page_state::{EmptySend, Page, PageState, classify_empty_send, has_valid_config};
 use super::session::{Conversation, HistoryLoader};
@@ -185,7 +185,7 @@ impl PageRouter {
         let drag_source = chat.read(cx).transcript().read(cx).drag_source();
         let history_search = cx.new(|cx| HistorySearch::new(engine.clone(), drag_source, window, cx));
         let settings =
-            cx.new(|cx| crate::settings::SettingsView::new(config.clone(), engine.clone(), cx));
+            cx.new(|cx| crate::settings::SettingsView::new(config.clone(), cx));
         let subscriptions = vec![
             cx.subscribe(&history_search, |this, _, event, cx| match event {
                 SearchEvent::Back => this.close_history_search(cx),
@@ -200,6 +200,9 @@ impl PageRouter {
                     }
                     crate::settings::SettingsEvent::EditModel(edit) => {
                         this.save_model_edit(edit.clone(), cx)
+                    }
+                    crate::settings::SettingsEvent::SendKeyChanged(modified) => {
+                        this.save_preference(preferences::Preference::SendWithModifier(*modified), cx)
                     }
                     crate::settings::SettingsEvent::HotkeyChanged(value) => {
                         this.save_preference(preferences::Preference::Hotkey(value.clone()), cx)
@@ -222,9 +225,10 @@ impl PageRouter {
                 &composer,
                 window,
                 |this, _, event: &ComposerEvent, window, cx| match event {
-                    ComposerEvent::Send(text) => this.send(text.clone(), cx),
+                    ComposerEvent::Send(text) => this.send(text.clone(), window, cx),
                     ComposerEvent::Stop => this.engine.stop_generation(),
                     ComposerEvent::OpenSettings => this.open_settings(cx),
+                    ComposerEvent::ConnectModel => this.connect_model(window, cx),
                     ComposerEvent::PickModel => this.toggle_model_menu(window, cx),
                     ComposerEvent::SearchHistory => this.toggle_history_search(cx),
                 },
@@ -235,8 +239,8 @@ impl PageRouter {
             cx.subscribe(&no_key, |this, _, NoKeyPageEvent::OpenSettings, cx| {
                 this.open_settings(cx)
             }),
-            cx.observe_in(&conversation, window, |this, _, window, cx| {
-                this.conversation_changed(window, cx)
+            cx.observe(&conversation, |this, _, cx| {
+                this.conversation_changed(cx)
             }),
             // v1：窗口失焦 / 隐藏时立即放出缓冲，重新聚焦后追赶再恢复逐字
             cx.observe_window_activation(window, |this, window, cx| {
@@ -301,20 +305,6 @@ impl PageRouter {
         self.hotkey_updater = Some(update);
     }
 
-    /// 外部选中文本只写入当前 v1 允许的输入页，不触发发送。
-    pub fn accept_selected_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let text = text.trim();
-        if !text.is_empty()
-            && matches!(
-                self.page(),
-                Page::Empty | Page::NoApiKey | Page::Conversation
-            )
-        {
-            self.composer
-                .update(cx, |composer, cx| composer.set_draft(text, cx));
-        }
-    }
-
     /// 显隐通知直接更新缓冲；不依赖隐藏窗口的绘制或系统焦点回调。
     pub fn window_visibility_changed(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.conversation.update(cx, |conversation, cx| {
@@ -328,8 +318,9 @@ impl PageRouter {
         cx.notify();
     }
 
-    /// 退出动画前仅关闭独立菜单；缓冲刷新留到原生窗口真正隐藏之后。
+    /// 退出前关闭独立菜单并结束发送动画，缓冲刷新留到原生窗口真正隐藏之后。
     pub fn prepare_window_hide(&mut self, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.cancel_send(cx));
         if let Some(menu) = self.model_menu.take() {
             let _ = menu.update(cx, |menu, window, cx| menu.close(window, cx));
         }
@@ -416,17 +407,23 @@ impl PageRouter {
         let Some(anchor) = self.composer.read(cx).model_button_bounds() else {
             return;
         };
-        let rows = menu_rows(&self.config.models, &self.config.providers);
         let router = cx.entity().downgrade();
-        let on_select = std::rc::Rc::new(move |id: String, cx: &mut App| {
-            let _ = router.update(cx, |router, cx| router.select_model(id, cx));
+        let on_select = std::rc::Rc::new(move |action: MenuAction, cx: &mut App| {
+            let _ = router.update(cx, |router, cx| match action {
+                MenuAction::Select(id) => router.select_model(id, cx),
+                MenuAction::SetFavorite(id, enabled) => router.set_model_favorite(id, enabled, cx),
+                MenuAction::Manage => {
+                    router.open_settings(cx);
+                    router.settings.update(cx, |view, cx| view.focus_models(cx));
+                }
+            });
         });
         self.model_menu = open_model_menu(
             window,
             window.window_handle(),
             anchor,
-            rows,
-            self.config.selected_model_id.clone(),
+            &self.config,
+            self.settings.read(cx).model_list().read(cx).is_syncing(),
             on_select,
             cx,
         );
@@ -434,13 +431,34 @@ impl PageRouter {
 
     /// 选择默认模型（v1 `setDefaultModel`）：内存立即生效，写盘串行进行；保存失败在错误条提示
     pub fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
-        if id == self.config.selected_model_id {
+        if id == self.config.selected_model_id || !self.config.models.iter().any(|m| m.id == id) {
             return;
         }
-        let mut config = self.config.clone();
-        config.selected_model_id = id.clone();
-        self.publish_config(config, cx);
-        self.save_model_selection(id, cx);
+        self.config.selected_model_id = id.clone();
+        self.sync_menu_preferences(true, cx);
+        let sequence = self.config_save_state.borrow_mut().begin(Some(id.clone()));
+        self.save_menu_edit(sequence, crate::settings::model_config::ModelEdit::SetDefault(id), cx);
+    }
+
+    fn set_model_favorite(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            self.config.favorite_model_ids.insert(id.clone());
+        } else {
+            self.config.favorite_model_ids.remove(&id);
+        }
+        self.sync_menu_preferences(false, cx);
+        let sequence = self.config_save_state.borrow_mut().begin_favorite(id.clone(), enabled);
+        self.save_menu_edit(sequence, crate::settings::model_config::ModelEdit::SetFavorite(id, enabled), cx);
+    }
+
+    /// 菜单操作不改变目录。避免重建历史消息的模型名索引、设置控件和输入框。
+    fn sync_menu_preferences(&mut self, selection_changed: bool, cx: &mut Context<Self>) {
+        self.settings.update(cx, |view, cx| view.sync_menu_preferences(&self.config, cx));
+        if selection_changed {
+            self.sync_composer_model(cx);
+            let valid = self.valid_config();
+            self.transition(cx, |p| p.config_changed(valid));
+        }
     }
 
     /// 等待进行中的配置保存完成（自检用）
@@ -454,13 +472,34 @@ impl PageRouter {
         self.transition(cx, |p| p.set_page(Page::Settings));
     }
 
+    fn connect_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_models() {
+            self.toggle_model_menu(window, cx);
+            return;
+        }
+        self.open_settings(cx);
+        self.settings.update(cx, |view, cx| {
+            if self.config.providers.is_empty() {
+                view.open_provider(cx);
+            } else {
+                view.focus_models(cx);
+            }
+        });
+    }
+
     /// 关闭设置（v1 设置页 `onBack`）
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.transition(cx, |p| p.close_settings());
     }
 
     fn valid_config(&self) -> bool {
-        has_valid_config(self.config.providers.len(), &self.config.selected_model_id)
+        has_valid_config(self.config.providers.len(), &self.config.selected_model_id) && self.selected_model().is_some()
+    }
+
+    fn has_models(&self) -> bool {
+        self.config.models.iter().any(|m| {
+            self.config.providers.iter().any(|p| p.id == m.provider_id)
+        })
     }
 
     fn selected_model(&self) -> Option<&buddy_engine::models::ModelInfo> {
@@ -468,24 +507,37 @@ impl PageRouter {
             .models
             .iter()
             .find(|m| m.id == self.config.selected_model_id)
+            .filter(|m| self.config.providers.iter().any(|p| p.id == m.provider_id))
     }
 
     /// 配置 → 输入区（是否支持图片）；无效配置时按 v1 退回空态
     fn apply_config(&mut self, cx: &mut Context<Self>) {
-        let vision = self.selected_model().is_some_and(|m| m.supports_vision);
-        let max_image_bytes = self
-            .selected_model()
-            .and_then(|m| self.config.providers.iter().find(|p| p.id == m.provider_id))
-            .map_or(buddy_engine::models::DEFAULT_IMAGE_BYTES, |p| {
-                p.max_image_bytes()
-            });
+        self.transcript(cx).update(cx, |transcript, cx| transcript.set_models(&self.config.models, cx));
         self.composer.update(cx, |c, cx| {
-            c.set_max_image_bytes(max_image_bytes);
-            c.set_supports_vision(vision, cx);
+            use crate::text_area::EnterMode;
+            let mode = if self.config.send_with_modifier { EnterMode::NewlineOnEnter } else { EnterMode::Chat };
+            c.text_area().update(cx, |area, _| area.set_enter_mode(mode));
         });
+        self.sync_composer_model(cx);
         if !self.valid_config() {
             self.transition(cx, |p| p.config_changed(false));
         }
+    }
+
+    fn sync_composer_model(&self, cx: &mut Context<Self>) {
+        let selected = self.selected_model();
+        let vision = selected.is_some_and(|m| m.supports_vision);
+        let max_image_bytes = selected
+            .and_then(|m| self.config.providers.iter().find(|p| p.id == m.provider_id))
+            .map_or(buddy_engine::models::DEFAULT_IMAGE_BYTES, |p| p.max_image_bytes());
+        self.composer.update(cx, |c, cx| {
+            let model = selected.map(|m| SharedString::from(
+                if m.display_name.trim().is_empty() { m.api_model_id.clone().unwrap_or_else(|| m.id.clone()) } else { m.display_name.clone() }
+            ));
+            c.set_model(model, self.has_models(), cx);
+            c.set_max_image_bytes(max_image_bytes);
+            c.set_supports_vision(vision, cx);
+        });
     }
 
     /// 执行一次页面转换；发生切换时同步输入区形态并通知
@@ -523,40 +575,38 @@ impl PageRouter {
                 c.set_enabled(!matches!(to, Page::Settings | Page::HistorySearch), cx);
             });
         self.chat.update(cx, |chat, cx| chat.set_active(matches!(to, Page::Conversation | Page::Streaming), cx));
-        self.focus_composer = matches!(base, Page::Empty | Page::Conversation | Page::Streaming)
-            && to != Page::Settings;
+        self.focus_composer = to != Page::Settings;
         cx.emit(RouterEvent::PageChanged { from, to });
         cx.notify();
     }
 
     /// 输入区发送（v1 `EmptyPage.handleSend` / `ChatPage.handleSend`）
-    fn send(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.read(cx).state.is_streaming() {
             return;
         }
         let has_content = !text.trim().is_empty();
         let images = self.composer.read(cx).images();
         let image_count = images.len();
-        if self.pages.base_page() == Page::Empty {
-            let vision = self.selected_model().is_some_and(|m| m.supports_vision);
-            match classify_empty_send(has_content, self.valid_config(), image_count > 0, vision) {
-                EmptySend::Ignore => {}
-                // 草稿保留（不清空输入区），补好配置后回来还在
-                EmptySend::NeedsKey => self.transition(cx, |p| p.set_page(Page::NoApiKey)),
-                EmptySend::ImagesUnsupported => {
-                    self.conversation.update(cx, |c, cx| {
-                        c.state.error = Some("当前模型不支持图片，请移除图片或切换模型".into());
-                        c.state.revision += 1;
-                        cx.notify();
-                    });
-                }
-                EmptySend::Send => {
-                    self.start(text, images, cx);
+        let vision = self.selected_model().is_some_and(|m| m.supports_vision);
+        match classify_empty_send(has_content, self.valid_config(), image_count > 0, vision) {
+            EmptySend::Ignore => {}
+            EmptySend::NeedsKey => self.connect_model(window, cx),
+            EmptySend::ImagesUnsupported => {
+                self.conversation.update(cx, |c, cx| {
+                    c.state.error = Some("当前模型不支持图片，请移除图片或切换模型".into());
+                    c.state.revision += 1;
+                    cx.notify();
+                });
+            }
+            EmptySend::Send => {
+                self.start(text, images, cx);
+                // 鼠标点击发送也应当能直接输入下一问。
+                window.focus(&self.composer.focus_handle(cx), cx);
+                if self.pages.base_page() == Page::Empty {
                     self.transition(cx, |p| p.set_page(Page::Streaming));
                 }
             }
-        } else if (has_content || image_count > 0) && !self.config.selected_model_id.is_empty() {
-            self.start(text, images, cx);
         }
     }
 
@@ -569,9 +619,7 @@ impl PageRouter {
     ) {
         let model_id = self.config.selected_model_id.clone();
         let user = user_message_with_images(&text, images);
-        if self.pages.base_page() == Page::Conversation {
-            self.chat.update(cx, |chat, cx| chat.animate_send(user.id.clone(), cx));
-        }
+        self.chat.update(cx, |chat, cx| chat.animate_send(user.id.clone(), cx));
         self.composer.update(cx, |c, cx| {
             c.set_draft("", cx);
             let _ = c.take_images(cx);
@@ -602,7 +650,7 @@ impl PageRouter {
     }
 
     /// 会话变化：落盘提示消息、同步输入区与错误条、流式结束时决定落点
-    fn conversation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn conversation_changed(&mut self, cx: &mut Context<Self>) {
         for message in self.conversation.update(cx, |c, _| c.take_pending_saves()) {
             let engine = self.engine.clone();
             spawn_engine(cx, async move { engine.save_message(message).await }).detach();
@@ -624,7 +672,7 @@ impl PageRouter {
                     .map(|m| SharedString::from(m.display_name.clone()))
             });
             self.composer
-                .update(cx, |c, cx| c.set_streaming(streaming, label, window, cx));
+                .update(cx, |c, cx| c.set_streaming(streaming, label, cx));
         }
         self.empty.update(cx, |p, cx| p.set_error(error, cx));
         if self.was_streaming && !streaming {
@@ -656,7 +704,9 @@ mod history;
 impl Render for PageRouter {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_composer) {
-            if self.page() == Page::HistorySearch {
+            if self.page() == Page::NoApiKey {
+                window.focus(&self.no_key.focus_handle(cx), cx);
+            } else if self.page() == Page::HistorySearch {
                 self.history_search.update(cx, |search, cx| search.focus_input(window, cx));
             } else {
                 window.focus(&self.composer.focus_handle(cx), cx);
@@ -690,7 +740,7 @@ impl Render for PageRouter {
         div().size_full().relative().overflow_hidden()
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if super::history_search::matches_keystroke(&event.keystroke)
-                    && matches!(this.page(), Page::Conversation | Page::Streaming | Page::HistorySearch)
+                    && matches!(this.page(), Page::Empty | Page::Conversation | Page::Streaming | Page::HistorySearch)
                 {
                     this.toggle_history_search(cx);
                     cx.stop_propagation();

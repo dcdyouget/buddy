@@ -5,7 +5,7 @@
 //! | 问题块：图标 + 标题（「模型正在等待你的回答」等）+ 短标签 + 「多选」标记 + 问题文本 | [`AskUserCard`]、[`prompt_title`] |
 //! | 选项：等待回答时可点（单选替换 / 多选切换，选中带对勾）；否则只读展示；「需补充」标记与说明 | 同 |
 //! | 选中且要求补充的选项，下面出现「{标签} · 补充信息」输入框 | 每个选项一个单行 [`TextArea`] |
-//! | 「或输入自定义回答」多行框，Cmd / Ctrl+Enter 提交（Enter 换行） | [`EnterMode::NewlineOnEnter`] |
+//! | 「或输入自定义回答」多行框，Command / Alt + Enter 提交（Enter 换行） | [`EnterMode::NewlineOnEnter`] |
 //! | 确认 / 跳过；提交中禁用；失败提示「提交失败，请重试」；可提交条件 | [`can_submit`]、[`build_answer`] |
 //! | 已有结果时显示「用户回应」 | **不做**：回答之后这一行与其他工具（如创建文件）统一，折叠成普通工具卡，展开看「调用参数 / 执行结果」（见 [`shows_card`]；目检 #19 反馈，偏离 v1） |
 //! | 参数解析：只取问题最后一句、兼容 `multi_select` / `multiSelect` 等两种写法 | [`parse_arguments`]、[`extract_question`] |
@@ -354,7 +354,7 @@ impl AskUserCard {
         cx.notify();
     }
 
-    /// 确认（Cmd / Ctrl+Enter 或点「确认」）
+    /// 确认（Command / Alt + Enter 或点「确认」）
     pub fn submit(&mut self, cx: &mut Context<Self>) {
         if !self.input.awaiting || !self.can_submit(cx) {
             return;

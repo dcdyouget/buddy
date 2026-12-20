@@ -1,6 +1,6 @@
 //! 流式显示—— 逐项移植 v1 的三部分行为（`v1-final`）
 //!
-//! 1. **节奏**（[`Pacer`]）：网络文本进入 FIFO 队列，前台固定每秒约 60 个字素逐个放出，
+//! 1. **节奏**（[`Pacer`]）：网络文本进入 FIFO 队列，前台按时间每秒约放出 120 个字素，
 //!    不随积压加速；后台立即同步，恢复显示后的新文本仍正常排队。
 //! 2. **落定**：字符首次呈现时间由 `reveal::RevealTimeline` 维护；每个新字在自己的字格中放大，
 //!    后续批次不会重播旧字的动画。此模块保留尾段定位和星标装饰。
@@ -16,12 +16,12 @@ use std::ops::Range;
 
 // ── 1. 节奏 ──────────────────────────────────────────────────────
 
-/// 固定显示速度：每秒 60 个 Unicode 字素（一个汉字或完整 emoji 算一个）。
-pub const CHARACTERS_PER_SECOND: usize = 60;
-/// 每个呈现时隙最多出队一个字素，不随积压量加速。
-pub const UPDATES_PER_SECOND: usize = CHARACTERS_PER_SECOND;
-/// 放出间隔（毫秒）。
-pub const UPDATE_INTERVAL_MS: f64 = 1000.0 / UPDATES_PER_SECOND as f64;
+/// 每秒显示的 Unicode 字素数（一个汉字或完整 emoji 算一个）。
+pub const CHARACTERS_PER_SECOND: usize = 120;
+/// 单个字素的时间间隔（毫秒）。显示帧率可以低于出字速率。
+pub const UPDATE_INTERVAL_MS: f64 = 1000.0 / CHARACTERS_PER_SECOND as f64;
+/// 30 Hz 仍可跟上目标速度，长时间挂起后限制单帧补出的文字量。
+const MAX_GRAPHEMES_PER_TICK: usize = 4;
 
 /// FIFO 文本队列；消费游标避免每出一个字都搬移整段积压文本。
 /// 时间由调用方提供单调毫秒时钟，空队列不积攒可突发消费的额度。
@@ -46,6 +46,10 @@ impl Pacer {
 
     /// 网络增量只入队；后台窗口不播放逐字动画，直接保留完整内容。
     pub fn push(&mut self, delta: &str, now: f64) -> Option<String> {
+        if self.pending().is_empty() && !self.hidden {
+            // 等待下一包时不积攒额度，紧接着到达的包仍沿用上次的节拍。
+            self.next_reveal_at = Some(self.next_reveal_at.unwrap_or(now).max(now));
+        }
         if self.head >= 4096 && self.head >= self.pending.len() / 2 {
             self.pending.drain(..self.head);
             self.head = 0;
@@ -54,12 +58,11 @@ impl Pacer {
         if self.hidden {
             self.flush()
         } else {
-            self.next_reveal_at.get_or_insert(now);
             None
         }
     }
 
-    /// 每帧调用；固定时隙出队一个完整字素。卡顿后不一次性补出多字。
+    /// 每帧只切一次字符串，按经过的时间放出一小批完整字素。
     pub fn tick(&mut self, now: f64) -> Option<String> {
         use unicode_segmentation::UnicodeSegmentation;
         if self.hidden {
@@ -72,18 +75,21 @@ impl Pacer {
         if now + 1e-6 < next {
             return None;
         }
-        let grapheme = self.pending().graphemes(true).next()?.to_owned();
-        self.head += grapheme.len();
+        let due = 1 + ((now + 1e-6 - next) / UPDATE_INTERVAL_MS).floor() as usize;
+        let count = due.min(MAX_GRAPHEMES_PER_TICK);
+        let bytes: usize = self.pending().graphemes(true).take(count).map(str::len).sum();
+        let batch = self.pending()[..bytes].to_owned();
+        self.head += bytes;
         if self.head == self.pending.len() {
             self.pending.clear();
             self.head = 0;
         }
-        self.next_reveal_at = Some(if now - next >= UPDATE_INTERVAL_MS {
+        self.next_reveal_at = Some(if due > count {
             now + UPDATE_INTERVAL_MS
         } else {
-            next + UPDATE_INTERVAL_MS
+            next + count as f64 * UPDATE_INTERVAL_MS
         });
-        Some(grapheme)
+        Some(batch)
     }
 
     /// 立即放出全部队列（用户停止、出错或后台时）；正常 Done 等队列自然排空。
@@ -288,11 +294,16 @@ mod tests {
     }
 
     #[test]
-    fn steady_clock_consumes_sixty_graphemes_in_one_second() {
-        let mut p = Pacer::new();
-        p.push(&"文".repeat(120), 0.0);
-        let output: String = (0..1000).filter_map(|ms| p.tick(ms as f64)).collect();
-        assert_eq!(output.chars().count(), CHARACTERS_PER_SECOND);
+    fn steady_clock_keeps_the_same_rate_across_refresh_rates() {
+        for hz in [30, 60, 120, 144] {
+            let mut p = Pacer::new();
+            p.push(&"文".repeat(240), 0.0);
+            assert_eq!(p.tick(0.0).as_deref(), Some("文"));
+            let output: String = (1..=hz)
+                .filter_map(|frame| p.tick(frame as f64 * 1000.0 / hz as f64))
+                .collect();
+            assert_eq!(output.chars().count(), CHARACTERS_PER_SECOND);
+        }
     }
 
     #[test]
@@ -315,11 +326,15 @@ mod tests {
         p.push("甲", 0.0);
         assert_eq!(p.tick(0.0).as_deref(), Some("甲"));
         assert_eq!(p.tick(1.0), None);
-        p.push("乙丙丁", 2.0);
+        p.push("乙丙丁戊己", 2.0);
         assert_eq!(p.tick(2.0), None);
-        assert_eq!(p.tick(1000.0).as_deref(), Some("乙"));
+        assert_eq!(p.tick(1000.0).as_deref(), Some("乙丙丁戊"));
         assert_eq!(p.tick(1001.0), None);
-        assert_eq!(p.tick(1000.0 + UPDATE_INTERVAL_MS).as_deref(), Some("丙"));
+        assert_eq!(p.tick(1000.0 + UPDATE_INTERVAL_MS).as_deref(), Some("己"));
+        p.push("庚👩‍💻🇨🇳尾", 5000.0);
+        assert_eq!(p.tick(5000.0).as_deref(), Some("庚"));
+        assert_eq!(p.tick(5000.0 + 2.0 * UPDATE_INTERVAL_MS).as_deref(), Some("👩‍💻🇨🇳"));
+        assert_eq!(p.pending(), "尾");
     }
 
     #[test]
@@ -461,7 +476,7 @@ use std::sync::Arc;
 /// 星标元素（12px 四角星 + 光晕）。`reduce_motion` 时不呼吸（v1 `animation: none`，即缩放 1、不透明度 1）。
 ///
 /// v1 星标为白 → 蓝 → 白的 135° 渐变并带三层 drop-shadow；GPUI 的 SVG 为单色蒙版，
-/// 这里以蓝色星形 + 其下的圆形光晕近似（目检项）。
+/// 这里以主题色星形 + 其下的圆形光晕近似（目检项）。
 pub fn star_element(theme: &Theme, since_batch_ms: f64, reduce_motion: bool) -> AnyElement {
     let c = theme.colors;
     let (opacity, scale) = if reduce_motion { (1.0, 1.0) } else { star_breath(since_batch_ms) };

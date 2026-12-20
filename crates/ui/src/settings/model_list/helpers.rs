@@ -1,57 +1,13 @@
 use super::super::ModelListView;
 use crate::{
     icons::{IconName, icon},
-    settings::model_config::ModelEdit,
     theme_system::{
         BuddyTheme,
         tokens::{Palette, metrics as m},
     },
 };
-use buddy_engine::models::ModelInfo;
-use gpui::{Context, FontWeight, KeyDownEvent, Window, div, prelude::*, px};
 
-pub(super) fn model_info(
-    model: &ModelInfo,
-    provider_name: Option<String>,
-    is_default: bool,
-    context: Option<gpui::Stateful<gpui::Div>>,
-    c: Palette,
-) -> gpui::Div {
-    let mut title = div()
-        .flex()
-        .items_center()
-        .gap(px(m::SPACE_1))
-        .min_w_0()
-        .child(
-            div()
-                .text_size(px(m::FONT_SIZE_BASE))
-                .font_weight(FontWeight(500.))
-                .text_color(c.text_primary)
-                .child(model.display_name.clone()),
-        );
-    if let Some(provider) = provider_name {
-        title = title.child(
-            div()
-                .text_size(px(m::FONT_SIZE_XS))
-                .text_color(c.text_muted)
-                .child(provider),
-        );
-    }
-    if is_default {
-        title = title.child(
-            div()
-                .px(px(m::SPACE_2))
-                .py(px(m::SPACE_1 / 4.0))
-                .rounded(px(m::RADIUS_FULL))
-                .bg(c.primary_tint_soft)
-                .text_color(c.buddy_primary)
-                .text_size(px(10.))
-                .font_weight(FontWeight(600.))
-                .child("默认"),
-        );
-    }
-    div().min_w_0().flex_1().child(title).children(context)
-}
+use gpui::{Context, Window, div, prelude::*, px};
 
 pub(super) fn latency(value: Option<u32>, c: Palette) -> gpui::Div {
     let Some(value) = value else {
@@ -97,14 +53,14 @@ mod tests {
     }
 }
 
-pub(super) fn check_control<F, K>(
+/// 聚焦后由 GPUI 将 Enter / 空格统一为点击，避免一次按键切换两次。
+pub(super) fn check_control<F>(
     id: &str,
     checked: bool,
     active: bool,
     size: f32,
     focus: gpui::FocusHandle,
     click: F,
-    key: K,
     bounds: std::rc::Rc<
         std::cell::RefCell<std::collections::BTreeMap<String, gpui::Bounds<gpui::Pixels>>>,
     >,
@@ -112,7 +68,6 @@ pub(super) fn check_control<F, K>(
 ) -> gpui::Stateful<gpui::Div>
 where
     F: Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    K: Fn(&KeyDownEvent, &mut Window, &mut gpui::App) + 'static,
 {
     let c = cx.buddy_theme().colors;
     let id_owned = id.to_owned();
@@ -127,7 +82,6 @@ where
         .text_color(c.text_muted)
         .when(active, |d| d.track_focus(&focus).cursor_pointer())
         .when(active, |d| d.on_click(click))
-        .on_key_down(key)
         .child(
             div()
                 .size(px(size))
@@ -164,63 +118,4 @@ where
         .size_full(),
     );
     control
-}
-
-pub(super) fn default_button(
-    id: &str,
-    active: bool,
-    focus: gpui::FocusHandle,
-    bounds: std::rc::Rc<
-        std::cell::RefCell<std::collections::BTreeMap<String, gpui::Bounds<gpui::Pixels>>>,
-    >,
-    cx: &mut Context<ModelListView>,
-) -> gpui::Stateful<gpui::Div> {
-    let model_id = id.to_owned();
-    let click_focus = focus.clone();
-    let key_model_id = id.to_owned();
-    let bounds_id = format!("default-{id}");
-    let mut button = div()
-        .id(bounds_id.clone())
-        .relative()
-        .flex_none()
-        .px(px(m::SPACE_2))
-        .py(px(2.))
-        .rounded(px(m::RADIUS_SM))
-        .border_1()
-        .border_color(cx.buddy_theme().colors.border_subtle)
-        .text_color(cx.buddy_theme().colors.text_muted)
-        .text_size(px(m::FONT_SIZE_XS))
-        .when(active, |d| {
-            d.track_focus(&focus).cursor_pointer().on_click(cx.listener(
-                move |this, _, window, cx| {
-                    window.focus(&click_focus, cx);
-                    if this.active && !this.saving {
-                        cx.emit(ModelEdit::SetDefault(model_id.clone()));
-                    }
-                },
-            ))
-        })
-        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-            if this.active
-                && !this.saving
-                && matches!(event.keystroke.key.as_str(), "enter" | "space")
-            {
-                cx.emit(ModelEdit::SetDefault(key_model_id.clone()));
-                cx.stop_propagation();
-            }
-        }))
-        .child("设为默认");
-    button = button.child(
-        gpui::canvas(
-            |_, _, _| {},
-            move |rect, _, _, _| {
-                bounds.borrow_mut().insert(bounds_id.clone(), rect);
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full(),
-    );
-    button
 }

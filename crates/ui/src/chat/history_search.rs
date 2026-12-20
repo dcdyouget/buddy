@@ -291,11 +291,7 @@ impl HistorySearch {
                             .line_clamp(2)
                             .max_h(px(TextScale::secondary(cx) * 3.0))
                             .overflow_hidden()
-                            .child(SharedString::from(if result.answer().is_empty() {
-                                "暂无回答".into()
-                            } else {
-                                result.answer().to_owned()
-                            })),
+                            .child(answer_preview(result.answer())),
                     ),
             )
             .into_any_element()
@@ -479,4 +475,27 @@ impl Render for HistorySearch {
             .child(results)
             .child(self.composer.clone())
     }
+}
+
+/// 从历史片段提取可读文字，保留代码、链接标题和段落之间的空格。
+fn answer_preview(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    let mut out = String::new();
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Text(text) | Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => out.push_str(&text),
+            Event::SoftBreak | Event::HardBreak | Event::Rule
+            | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push(' '),
+            _ => {}
+        }
+    }
+    let text = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() { "暂无回答".into() } else { text }
+}
+
+#[cfg(test)]
+#[test]
+fn history_preview_uses_visible_text() {
+    assert_eq!(answer_preview("### 说明\n\n**看** [示例](https://example.com) 和 `a_b`"), "说明 看 示例 和 a_b");
+    assert_eq!(answer_preview(""), "暂无回答");
 }

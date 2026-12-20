@@ -4,7 +4,7 @@ use crate::chat::drag;
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_pending) {
-            window.focus(&self.back, cx);
+            window.focus(if self.models_first { &self.add } else { &self.back }, cx);
         }
         let c = cx.buddy_theme().colors;
         let interactive = self.active && !self.provider_motion.interactive();
@@ -57,6 +57,11 @@ impl Render for SettingsView {
                     .child("设置"),
             );
         let models = self.render_models(interactive, cx);
+        let (leading, trailing) = if self.models_first {
+            (Some(models), None)
+        } else {
+            (None, Some(models))
+        };
         let content = div()
             .id("settings-content")
             .relative()
@@ -102,6 +107,9 @@ impl Render for SettingsView {
                             .right_0()
                             .w(px(m::SPACE_4)),
                     ])
+                    .when_some(leading, |d, models| d.child(models).child(
+                        drag::region_if(&self.drag_source, interactive).flex_none().w_full().h(px(m::SPACE_3))
+                    ))
                     .child(crate::settings::controls::section(
                         "外观",
                         "选择窗口的显示模式",
@@ -139,6 +147,18 @@ impl Render for SettingsView {
                             .h(px(m::SPACE_3)),
                     )
                     .child(crate::settings::controls::section(
+                        "发送快捷键",
+                        format!("按 {} 换行", SEND_KEYS[usize::from(!self.config.send_with_modifier)]),
+                        div()
+                            .flex().flex_col().items_end().gap(px(m::SPACE_1))
+                            .child(self.send_key.clone())
+                            .when_some(self.send_key_error.clone(), |d, message| {
+                                d.child(div().text_color(c.state_error).text_size(px(m::FONT_SIZE_XS)).child(message))
+                            }),
+                        cx,
+                    ))
+                    .child(drag::region_if(&self.drag_source, interactive).flex_none().w_full().h(px(m::SPACE_3)))
+                    .child(crate::settings::controls::section(
                         "网络搜索",
                         "DeepSeek 复用已配置的 DeepSeek API Key，无需另行输入。",
                         self.web_search.clone(),
@@ -150,15 +170,10 @@ impl Render for SettingsView {
                             .w_full()
                             .h(px(m::SPACE_3)),
                     )
-                    // 设置项顺序：外观 → 字号 → 快捷键 → 网络搜索 → 更新 → 模型
                     .child(self.update.clone())
-                    .child(
-                        drag::region_if(&self.drag_source, interactive)
-                            .flex_none()
-                            .w_full()
-                            .h(px(m::SPACE_3)),
-                    )
-                    .child(models),
+                    .when_some(trailing, |d, models| d.child(
+                        drag::region_if(&self.drag_source, interactive).flex_none().w_full().h(px(m::SPACE_3))
+                    ).child(models)),
             );
         let provider = self.provider_motion.present().then(|| {
             let amount = self.provider_motion.amount();
@@ -208,10 +223,15 @@ impl Render for SettingsView {
                                 if let Some(focus) = this.hotkey.read(cx).focus_control(cx) {
                                     order.push(("hotkey".to_string(), focus));
                                 }
+                                if !this.send_key_saving {
+                                    order.push(("send-key".to_string(), this.send_key.focus_handle(cx)));
+                                }
                                 order.extend(this.web_search.read(cx).focus_controls(cx));
                                 order.extend(this.update.read(cx).focus_controls());
-                                order.extend(this.model_list.read(cx).focus_order(cx).into_iter());
-                                order.push(("add".to_string(), this.add.clone()));
+                                let mut models = this.model_list.read(cx).focus_order(cx);
+                                models.insert(0, ("add".to_string(), this.add.clone()));
+                                let index = if this.models_first { 1 } else { order.len() };
+                                order.splice(index..index, models);
                                 let current =
                                     order.iter().position(|(_, focus)| focus.is_focused(window));
                                 let next = match current {

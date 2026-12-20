@@ -1,14 +1,14 @@
 //! 添加 Provider 面板实体：事件、输入同步与 engine 请求桥接。
 
 use super::focus::ProviderFocus;
-use crate::settings::provider_form::{Busy, ProviderForm, ProviderSubmission};
 use crate::chat::drag::DragSource;
+use crate::settings::provider_form::{Busy, ProviderForm, ProviderSubmission};
 use crate::settings::{controls::SettingsField, select::SettingsSelect};
-use buddy_engine::chat::ChatEngine;
+
 use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Subscription,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// 添加 Provider 面板向 SettingsView 发出的事件。
 #[derive(Clone, Debug)]
@@ -23,21 +23,23 @@ impl EventEmitter<ProviderEvent> for AddProviderPanel {}
 
 /// v1 AddProviderPanel 的 GPUI 实体。
 pub struct AddProviderPanel {
-    pub(super) engine: Arc<ChatEngine>,
     pub(super) form: ProviderForm,
     pub(super) active: bool,
     pub(super) saving: bool,
     pub(super) focus: FocusHandle,
     pub(super) focus_nav: ProviderFocus,
+    pub(super) provider_search: Entity<SettingsField>,
+    pub(super) manual_id: Entity<SettingsField>,
+    pub(super) name_field: Entity<SettingsField>,
+    pub(super) configured: std::collections::BTreeSet<String>,
+    pub(super) edit_url: bool,
     pub(super) url_field: Entity<SettingsField>,
     pub(super) key_field: Entity<SettingsField>,
     pub(super) protocol: Entity<SettingsSelect>,
     pub(super) thinking_select: Entity<SettingsSelect>,
     pub(super) max_tokens_select: Entity<SettingsSelect>,
     pub(super) compat_open: bool,
-    pub(super) model_context: Vec<(String, Entity<SettingsSelect>)>,
     pub(super) subscriptions: Vec<Subscription>,
-    pub(super) model_subscription_start: usize,
     pub(super) bounds: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
     pub(super) drag_source: DragSource,
 }
@@ -49,11 +51,28 @@ impl Focusable for AddProviderPanel {
 }
 
 impl AddProviderPanel {
-    /// 每次打开从空白状态开始，并递增 revision 使旧请求失效。
+    pub(crate) fn set_configured(&mut self, providers: &[buddy_engine::models::ProviderConfig]) {
+        self.configured = providers.iter().map(|p| p.id.clone()).collect();
+    }
+
+    pub(super) fn updating(&self) -> bool {
+        self.form
+            .preset
+            .as_ref()
+            .is_some_and(|p| self.configured.contains(p))
+    }
+
+    pub(super) fn custom(&self) -> bool {
+        self.form.preset.as_deref() == Some("custom")
+    }
+
+    /// 每次打开优先展示尚未连接的服务商，旧请求失效。
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         let next_revision = self.form.revision.wrapping_add(1).max(1);
         self.form = ProviderForm::new();
         self.form.revision = next_revision;
+        self.provider_search
+            .update(cx, |field, cx| field.set_text("", cx));
         self.focus_nav.reset();
         self.saving = false;
         self.url_field.update(cx, |field, cx| {
@@ -70,9 +89,10 @@ impl AddProviderPanel {
             .update(cx, |select, cx| select.set_selected(0, cx));
         self.max_tokens_select
             .update(cx, |select, cx| select.set_selected(0, cx));
-        self.compat_open = false;
-        self.sync_children(cx);
-        cx.notify();
+        let initial = crate::settings::provider_presets::visible_presets()
+            .find(|p| !self.configured.contains(p.id))
+            .map_or("custom", |p| p.id);
+        self.select_preset(initial, cx);
     }
 
     /// 设置覆盖层是否接收输入；退出时仍保留绘制。
@@ -80,8 +100,15 @@ impl AddProviderPanel {
         if active && !self.active {
             self.focus_nav.reset();
         }
+        if !active && self.form.busy == Busy::Fetch {
+            self.form.revision = self.form.revision.wrapping_add(1);
+            self.form.busy = Busy::Idle;
+        }
         self.active = active;
         let enabled = active && !self.saving;
+        for field in [&self.provider_search, &self.manual_id, &self.name_field] {
+            field.update(cx, |field, cx| field.set_active(enabled, cx));
+        }
         self.url_field.update(cx, |field, cx| {
             field.set_active(enabled, cx);
             field.set_masked(false, cx);
@@ -97,9 +124,6 @@ impl AddProviderPanel {
             .update(cx, |select, cx| select.set_active(enabled, cx));
         self.max_tokens_select
             .update(cx, |select, cx| select.set_active(enabled, cx));
-        for (_, select) in &self.model_context {
-            select.update(cx, |select, cx| select.set_active(enabled, cx));
-        }
         cx.notify();
     }
 
@@ -138,15 +162,67 @@ impl AddProviderPanel {
         if self.saving {
             return;
         }
+        if self.form.preset.as_deref() == Some(id) {
+            return;
+        }
         self.form.select_preset(id);
+        self.compat_open = false;
+        self.edit_url = false;
+        self.focus_nav.scroll.set_offset(gpui::Point::default());
+        for field in [&self.name_field, &self.manual_id] {
+            field.update(cx, |field, cx| field.set_text("", cx));
+        }
+        if self.form.key.is_empty() {
+            self.key_field.update(cx, |field, cx| {
+                field.set_text("", cx);
+                field.set_masked(!self.form.show_key, cx);
+            });
+        }
         let index = usize::from(self.form.protocol == "anthropic");
         self.protocol
             .update(cx, |select, cx| select.set_selected(index, cx));
         let url = self.form.url.clone();
         self.url_field
             .update(cx, |field, cx| field.set_text(&url, cx));
-        self.sync_children(cx);
+        self.sync_compat_selects(cx);
         cx.notify();
+    }
+
+    pub(super) fn key_url(&self) -> Option<&'static str> {
+        self.form
+            .preset
+            .as_deref()
+            .and_then(crate::settings::provider_presets::key_url)
+    }
+
+    pub(super) fn choose_preset(
+        &mut self,
+        id: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.active || self.saving {
+            return;
+        }
+        self.select_preset(id, cx);
+        if id == "custom" {
+            self.provider_search
+                .update(cx, |field, cx| field.set_text("", cx));
+        }
+        let (field, target) = if id == "custom" {
+            (&self.url_field, "url")
+        } else {
+            (&self.key_field, "key")
+        };
+        let handle = field.focus_handle(cx);
+        window.focus(&handle, cx);
+        // 自定义协议控件会改变字段位置，等布局完成后再滚动。
+        cx.on_next_frame(window, move |this, window, cx| {
+            if this.active && handle.is_focused(window) {
+                this.focus_nav.scroll_to(target, this);
+                cx.notify();
+            }
+        });
     }
 
     /// 显示或隐藏 API Key。
@@ -169,7 +245,7 @@ impl AddProviderPanel {
         cx.notify();
     }
 
-    /// 供 provider 根节点在下一次绘制时把焦点放到返回按钮。
+    /// 下次绘制时将焦点放在服务商搜索框。
     pub(super) fn take_focus_pending(&mut self) -> bool {
         self.focus_nav.take_pending()
     }
@@ -179,48 +255,46 @@ impl AddProviderPanel {
         self.focus_nav.focus_next(self, window, cx, reverse);
     }
 
-    /// 激活当前焦点上的按钮类控件；输入框和 Select 留给自身处理 Enter/Space。
-    pub(super) fn activate_focused(
+    pub(super) fn filtered_presets(
+        &self,
+        cx: &App,
+    ) -> impl Iterator<Item = &'static crate::settings::provider_presets::ProviderPreset> + use<>
+    {
+        crate::settings::provider_presets::matching_presets(&self.provider_search.read(cx).text(cx))
+    }
+
+    pub(super) fn input_enter(
         &mut self,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.active || self.saving {
+        if self.saving {
             return false;
         }
-        let Some(id) = self.focus_nav.focused_id(self, window, cx) else {
+        if self.provider_search.focus_handle(cx).is_focused(window) {
+            let id = if self.provider_search.read(cx).text(cx).trim().is_empty() {
+                self.form
+                    .preset
+                    .clone()
+                    .unwrap_or_else(|| "custom".to_owned())
+            } else {
+                self.filtered_presets(cx)
+                    .next()
+                    .map_or("custom", |item| item.id)
+                    .to_owned()
+            };
+            self.choose_preset(&id, window, cx);
+        } else if self.name_field.focus_handle(cx).is_focused(window) {
+            window.focus(&self.url_field.focus_handle(cx), cx);
+        } else if self.url_field.focus_handle(cx).is_focused(window) {
+            window.focus(&self.key_field.focus_handle(cx), cx);
+        } else if self.key_field.focus_handle(cx).is_focused(window)
+            || self.manual_id.focus_handle(cx).is_focused(window)
+        {
+            self.submit(cx);
+        } else {
             return false;
-        };
-        match id.as_str() {
-            "back" | "cancel" => cx.emit(ProviderEvent::Back),
-            "add" => self.submit(cx),
-            "custom" => self.select_preset("custom", cx),
-            "show-key" => self.toggle_key_visibility(cx),
-            "get-key" => {} // v1 href="#" / preventDefault，无跳转。
-            "compat-toggle" => self.toggle_compat(cx),
-            "fetch" => self.begin_fetch(cx),
-            "latency" => self.begin_latency(cx),
-            id if id.starts_with("preset-") => self.select_preset(&id[7..], cx),
-            id if id.starts_with("model-") => self.form.toggle_model(&id[6..]),
-            id if id.starts_with("vision-") => {
-                let model_id = &id[7..];
-                if let Some(model) = self.form.models.iter().find(|model| model.id == model_id) {
-                    self.form
-                        .set_vision_support(model_id, !model.supports_vision);
-                }
-                cx.notify();
-            }
-            id if id.starts_with("image-") => {
-                let model_id = &id[6..];
-                if let Some(model) = self.form.models.iter().find(|model| model.id == model_id) {
-                    self.form
-                        .set_image_generation_support(model_id, !model.supports_image_generation);
-                }
-                cx.notify();
-            }
-            _ => return false,
         }
-        cx.notify();
         true
     }
 
@@ -228,11 +302,4 @@ impl AddProviderPanel {
     pub(super) fn focus_handle(&self, id: &str) -> Option<FocusHandle> {
         self.focus_nav.handle(id)
     }
-
-    /// 动态模型行的稳定焦点句柄。
-    pub(super) fn model_focus(&self, id: &str, kind: &str) -> Option<FocusHandle> {
-        let key = format!("{kind}-{id}");
-        self.focus_nav.handle(&key)
-    }
-
 }

@@ -32,119 +32,45 @@ fn preset_and_connection_changes_invalidate_old_results() {
     form.set_key("key".to_string());
     let request = form.begin_fetch().unwrap();
     form.set_url("https://other.example".to_string());
-    form.receive_fetch(request.revision, Ok(vec![model("one")]));
-    assert!(form.models.is_empty());
+    assert!(
+        form.receive_fetch(request.revision, Ok(vec![model("one")]), "other".into())
+            .is_none()
+    );
     assert_eq!(form.busy, Busy::Idle);
     assert_eq!(form.url, "https://other.example");
 }
 
 #[test]
-fn key_and_protocol_changes_invalidate_old_results() {
+fn switching_presets_does_not_reuse_another_services_key() {
     let mut form = ProviderForm::new();
+    form.select_preset("deepseek");
+    form.set_key("test-only".into());
+    form.show_key = true;
+    form.select_preset("deepseek");
+    assert_eq!(form.key, "test-only");
     form.select_preset("openai");
-    form.set_key("old-key".to_string());
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("one")]));
-    assert_eq!(form.models.len(), 1);
-
-    let old_revision = form.revision;
-    form.set_key("new-key".to_string());
-    assert!(form.models.is_empty());
-    assert!(form.selected.is_empty());
-    assert_eq!(form.busy, Busy::Idle);
-    assert!(form.revision > old_revision);
-    form.receive_fetch(old_revision, Ok(vec![model("stale-key")]));
-    assert!(form.models.is_empty());
-
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("two")]));
-    let old_revision = form.revision;
-    form.set_protocol("anthropic".to_string());
-    assert!(form.models.is_empty());
-    assert!(form.selected.is_empty());
-    form.receive_fetch(old_revision, Ok(vec![model("stale-protocol")]));
-    assert!(form.models.is_empty());
+    assert!(form.key.is_empty() && !form.show_key);
 }
 
 #[test]
-fn empty_and_failed_fetches_preserve_last_successful_models() {
+fn stale_requests_do_not_submit_with_new_credentials() {
     let mut form = ProviderForm::new();
-    form.select_preset("openai");
-    form.set_key("key".to_string());
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("one")]));
-    let previous_models = form.models.clone();
-    let previous_selected = form.selected.clone();
-    let previous_url = form.url.clone();
-    let previous_key = form.key.clone();
-
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(Vec::new()));
-    assert_eq!(form.models.len(), previous_models.len());
-    assert_eq!(form.models[0].id, previous_models[0].id);
-    assert_eq!(form.models[0].latency_ms, previous_models[0].latency_ms);
-    assert_eq!(form.selected, previous_selected);
-    assert_eq!(form.url, previous_url);
-    assert_eq!(form.key, previous_key);
-    assert_eq!(form.error.as_deref(), Some(EMPTY_MODELS_ERROR));
-    assert_eq!(form.busy, Busy::Idle);
-
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Err("连接失败".to_string()));
-    assert_eq!(form.models.len(), previous_models.len());
-    assert_eq!(form.models[0].id, previous_models[0].id);
-    assert_eq!(form.models[0].latency_ms, previous_models[0].latency_ms);
-    assert_eq!(form.selected, previous_selected);
-    assert_eq!(form.error.as_deref(), Some("连接失败"));
-    assert_eq!(form.busy, Busy::Idle);
-}
-
-#[test]
-fn latency_uses_raw_model_id_and_anthropic_disables_image_generation() {
-    let mut form = ProviderForm::new();
-    form.select_preset("anthropic");
-    form.set_key("key".to_string());
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("claude")]));
-    assert!(!form.models[0].supports_image_generation);
-    assert_eq!(form.models[0].provider_id, "anthropic");
-    assert!(form.selected.contains("claude"));
-    form.set_image_generation_support("claude", true);
-    assert!(!form.models[0].supports_image_generation);
-    let (request, raw) = form.begin_latency().unwrap();
-    assert_eq!(raw, "raw-claude");
-    form.receive_latency(request.revision, &raw, Ok(42));
-    assert_eq!(form.models[0].latency_ms, Some(42));
-}
-
-#[test]
-fn stale_latency_result_is_ignored_after_connection_change() {
-    let mut form = ProviderForm::new();
-    form.select_preset("openai");
-    form.set_key("old-key".to_string());
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("one")]));
-    let (request, raw_id) = form.begin_latency().unwrap();
-    form.set_key("new-key".to_string());
-    assert!(form.models.is_empty());
-    let fresh = form.begin_fetch().unwrap();
-    form.receive_fetch(fresh.revision, Ok(vec![model("one")]));
-    form.receive_latency(request.revision, &raw_id, Ok(99));
-    assert_eq!(form.models[0].latency_ms, None);
-    assert_eq!(form.busy, Busy::Idle);
-    assert!(form.error.is_none());
-}
-
-#[test]
-fn submission_requires_a_selected_model() {
-    let mut form = ProviderForm::new();
-    form.select_preset("openai");
-    form.set_key("key".to_string());
-    let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("one")]));
-    form.toggle_model("one");
-    assert!(form.selected.is_empty());
-    assert!(form.submission("ignored".to_string()).is_none());
+    form.select_preset("custom");
+    form.set_url("https://test.example".into());
+    form.set_key("old".into());
+    let a = form.begin_fetch().unwrap();
+    form.set_key("new".into());
+    let b = form.begin_fetch().unwrap();
+    assert!(
+        form.receive_fetch(a.revision, Ok(vec![model("old")]), "unused".into())
+            .is_none()
+    );
+    assert_eq!(form.busy, Busy::Fetch);
+    form.set_protocol("anthropic".into());
+    assert!(
+        form.receive_fetch(b.revision, Ok(vec![model("old")]), "unused".into())
+            .is_none()
+    );
     assert_eq!(form.busy, Busy::Idle);
 }
 
@@ -155,8 +81,9 @@ fn custom_compat_is_none_until_edited_and_save_failure_restores_idle() {
     form.set_url("https://example".to_string());
     form.set_key("key".to_string());
     let request = form.begin_fetch().unwrap();
-    form.receive_fetch(request.revision, Ok(vec![model("one")]));
-    let submission = form.submission("custom-1".to_string()).unwrap();
+    let submission = form
+        .receive_fetch(request.revision, Ok(vec![model("one")]), "custom-1".into())
+        .unwrap();
     assert!(submission.provider.compat.is_none());
     assert_eq!(form.busy, Busy::Save);
 
@@ -169,7 +96,10 @@ fn custom_compat_is_none_until_edited_and_save_failure_restores_idle() {
     assert_eq!(form.error.as_deref(), Some("保存失败"));
 
     form.set_thinking_format("deepseek".to_string());
-    let submission = form.submission("custom-2".to_string()).unwrap();
+    let request = form.begin_fetch().unwrap();
+    let submission = form
+        .receive_fetch(request.revision, Ok(vec![model("one")]), "custom-2".into())
+        .unwrap();
     assert_eq!(
         submission
             .provider
@@ -188,8 +118,9 @@ fn built_in_submission_compat_matches_every_preset() {
         form.select_preset(preset.id);
         form.set_key("key".to_string());
         let request = form.begin_fetch().unwrap();
-        form.receive_fetch(request.revision, Ok(vec![model("one")]));
-        let submission = form.submission("ignored-custom-id".to_string()).unwrap();
+        let submission = form
+            .receive_fetch(request.revision, Ok(vec![model("one")]), "ignored".into())
+            .unwrap();
         let compat = submission.provider.compat.expect("built-in compat");
         assert_eq!(submission.provider.id, preset.id);
         assert_eq!(submission.provider.name, preset.name);
@@ -204,4 +135,104 @@ fn built_in_submission_compat_matches_every_preset() {
         );
         form.receive_save(Ok(()));
     }
+}
+
+#[test]
+fn one_request_submits_all_unique_models_without_any_picking() {
+    let mut form = ProviderForm::new();
+    form.select_preset("anthropic");
+    form.set_key(" test ".into());
+    let request = form.begin_fetch().unwrap();
+    assert_eq!(request.key, "test");
+    assert!(form.begin_fetch().is_none());
+    let mut duplicate = model("duplicate");
+    duplicate.api_model_id = Some("raw-one".to_owned());
+    let mut blank = model("blank");
+    blank.api_model_id = Some("  ".into());
+    let submission = form
+        .receive_fetch(
+            request.revision,
+            Ok(vec![model("one"), duplicate, blank, model("two")]),
+            "ignored".into(),
+        )
+        .unwrap();
+    assert_eq!(
+        submission
+            .models
+            .iter()
+            .map(buddy_engine::models::raw_model_id)
+            .collect::<Vec<_>>(),
+        ["raw-one", "raw-two"]
+    );
+    assert!(
+        submission
+            .models
+            .iter()
+            .all(|m| m.provider_id == "anthropic" && !m.supports_image_generation)
+    );
+    assert!(submission.provider.catalog_synced);
+    assert_eq!(form.busy, Busy::Save);
+    assert!(
+        form.receive_fetch(request.revision, Ok(vec![model("old")]), "ignored".into())
+            .is_none()
+    );
+}
+
+#[test]
+fn unavailable_catalog_preserves_credentials_and_permits_manual_fallback() {
+    let mut form = ProviderForm::new();
+    form.select_preset("custom");
+    form.name = " 我的网关 ".into();
+    form.set_url(" https://gateway.example/v1/ ".into());
+    form.set_key(" key ".into());
+    assert!(form.manual_submission("abc", "custom".into()).is_none());
+    for result in [Ok(vec![]), Err("无法连接".to_owned())] {
+        let request = form.begin_fetch().unwrap();
+        assert!(
+            form.receive_fetch(request.revision, result, "custom".into())
+                .is_none()
+        );
+        assert_eq!(form.busy, Busy::Idle);
+        assert!(form.error.is_some());
+    }
+    assert!(form.manual_submission("   ", "test".into()).is_none());
+    let saved = form
+        .manual_submission(" org/claude::v2 ", "custom-test".into())
+        .unwrap();
+    assert_eq!(saved.models.len(), 1);
+    assert_eq!(saved.provider.name, "我的网关");
+    assert_eq!(saved.provider.base_url, "https://gateway.example/v1");
+    assert_eq!(saved.provider.api_key, "key");
+    assert_eq!(saved.models[0].provider_id, "custom-test");
+    assert_eq!(
+        saved.models[0].api_model_id.as_deref(),
+        Some("org/claude::v2")
+    );
+}
+
+#[test]
+fn valid_connection_required_and_unnamed_service_uses_host() {
+    let mut form = ProviderForm::new();
+    form.select_preset("custom");
+    form.set_key("key".into());
+    for url in [
+        "",
+        "not-an-address",
+        "file:///tmp/config",
+        "https://user:pass@gw.example",
+        "https://gw.example?key=token",
+        "https://gw.example/#fragment",
+    ] {
+        form.set_url(url.to_owned());
+        assert!(form.begin_fetch().is_none());
+    }
+    form.set_url("http://localhost:3456/v1".into());
+    form.set_key("  ".into());
+    assert!(form.begin_fetch().is_none());
+    form.set_key("ok".into());
+    let request = form.begin_fetch().unwrap();
+    let saved = form
+        .receive_fetch(request.revision, Ok(vec![model("one")]), "custom-1".into())
+        .unwrap();
+    assert_eq!(saved.provider.name, "localhost");
 }

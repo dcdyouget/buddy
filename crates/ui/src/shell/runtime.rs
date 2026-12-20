@@ -1,6 +1,6 @@
 //! 进程唯一的全局热键 / 外部点击运行时；隐藏仅操作原生窗口。
 
-use super::{AppShell, hotkey::GlobalHotkey, positioning_controller, selection, visibility};
+use super::{AppShell, hotkey::GlobalHotkey, positioning_controller, visibility};
 use gpui::{App, AppContext, AsyncApp, Global, Task, WindowHandle};
 use std::{
     cell::RefCell,
@@ -101,38 +101,10 @@ pub async fn toggle(handle: WindowHandle<AppShell>, cx: &mut AsyncApp) -> Result
     let snapshot = prepared.probe().map_err(|e| e.to_string())?;
     drop(prepared);
     if snapshot.is_visible && snapshot.is_key {
-        hide(handle, cx).await
-    } else {
-        // CGEventPost enqueues Cmd+C; activating now can deliver it to Buddy instead of
-        // the external app. Finish the bounded capture (and restore clipboard) first.
-        let selected = if !snapshot.is_visible {
-            let capture = selection::begin_before_show(cx);
-            selection::finish_after_copy(cx, capture).await
-        } else {
-            None
-        };
-        let idle = record_invocation(cx);
-        if idle {
-            handle
-                .update(cx, |shell, _, cx| {
-                    shell
-                        .router()
-                        .update(cx, |router, cx| router.invoked_after_idle(cx))
-                })
-                .map_err(|e| e.to_string())?;
-        }
-        let shown = show(handle, cx).await;
-        if shown.is_ok()
-            && let Some(text) = selected
-        {
-            let _ = handle.update(cx, |shell, _, cx| {
-                shell
-                    .router()
-                    .update(cx, |router, cx| router.accept_selected_text(&text, cx))
-            });
-        }
-        shown
+        return hide(handle, cx).await;
     }
+    record_invocation(handle, true, cx)?;
+    show(handle, cx).await
 }
 
 /// 原生隐藏，同一 Router / engine 任务仍存活；失败时恢复前台缓冲模式。
@@ -211,22 +183,13 @@ pub async fn show(handle: WindowHandle<AppShell>, cx: &mut AsyncApp) -> Result<(
     show_on_screen(handle, true, cx).await
 }
 
-/// 托盘左键始终呼出；按鼠标所在屏定位，不捕获外部选区。
+/// 托盘左键始终呼出，按鼠标所在屏定位。
 pub async fn show_from_tray(
     handle: WindowHandle<AppShell>,
     allow_idle_compact: bool,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    let idle = record_invocation(cx);
-    if allow_idle_compact && idle {
-        handle
-            .update(cx, |shell, _, cx| {
-                shell
-                    .router()
-                    .update(cx, |router, cx| router.invoked_after_idle(cx))
-            })
-            .map_err(|error| error.to_string())?;
-    }
+    record_invocation(handle, allow_idle_compact, cx)?;
     show_on_screen(handle, false, cx).await
 }
 
@@ -287,8 +250,12 @@ async fn show_on_screen(
     handle.update(cx, |_, window, _| window.refresh()).map_err(|e| e.to_string())
 }
 
-fn record_invocation(cx: &mut AsyncApp) -> bool {
-    cx.update(|cx| {
+fn record_invocation(
+    handle: WindowHandle<AppShell>,
+    allow_idle_compact: bool,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let idle = cx.update(|cx| {
         if !cx.has_global::<Runtime>() {
             return false;
         }
@@ -297,7 +264,17 @@ fn record_invocation(cx: &mut AsyncApp) -> bool {
         let idle = requires_compact(now.duration_since(runtime.last_invoked));
         runtime.last_invoked = now;
         idle
-    })
+    });
+    if allow_idle_compact && idle {
+        handle
+            .update(cx, |shell, _, cx| {
+                shell
+                    .router()
+                    .update(cx, |router, cx| router.invoked_after_idle(cx))
+            })
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn prepare(

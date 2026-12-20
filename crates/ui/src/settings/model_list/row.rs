@@ -1,225 +1,149 @@
-use super::ModelListView;
-use super::helpers::{check_control, default_button, latency, model_info};
+use super::{
+    ModelListView,
+    helpers::{check_control, latency},
+};
 use crate::{
     components::TextTooltip,
     icons::{IconName, icon},
     settings::model_config::ModelEdit,
     theme_system::{BuddyTheme, tokens::metrics as m},
 };
-use buddy_engine::models::ModelInfo;
-use gpui::{Context, KeyDownEvent, canvas, div, prelude::*, px};
-
-fn activate(event: &KeyDownEvent) -> bool {
-    matches!(event.keystroke.key.as_str(), "enter" | "space")
-}
+use buddy_engine::models::{ModelInfo, raw_model_id};
+use gpui::{Context, FontWeight, div, prelude::*, px};
 
 pub(super) fn render_row(
-    this: &mut ModelListView,
-    model: ModelInfo,
-    interactive: bool,
-    bounds: std::rc::Rc<
-        std::cell::RefCell<std::collections::BTreeMap<String, gpui::Bounds<gpui::Pixels>>>,
-    >,
+    this: &ModelListView,
+    model: &ModelInfo,
+    can_generate: bool,
     cx: &mut Context<ModelListView>,
 ) -> gpui::Stateful<gpui::Div> {
     let c = cx.buddy_theme().colors;
-    let id = model.id.clone();
-    let enabled = this.model_enabled(&id);
-    let is_default = this.config.selected_model_id == id;
-    let provider_name = this
-        .config
-        .providers
-        .iter()
-        .find(|p| p.id == model.provider_id)
-        .map(|p| p.name.clone());
-    let can_generate = this
-        .provider_type(&id)
-        .map(|kind| kind == "openai_compatible")
-        .unwrap_or(false);
-    let focus = this.model_focus(&id).cloned().expect("model focus");
-
-    let model_id = id.clone();
-    let enabled_control = check_control(
-        &format!("enable-{id}"),
-        enabled,
-        interactive,
-        m::SPACE_2 * 2.0,
-        focus.enabled.clone(),
-        cx.listener(move |this, _, window, cx| {
-            window.focus(
-                &this.model_focus(&model_id).expect("model focus").enabled,
-                cx,
-            );
-            if this.active && !this.saving {
-                cx.emit(ModelEdit::ToggleEnabled(model_id.clone()));
-            }
-        }),
-        cx.listener({
-            let model_id = id.clone();
-            move |this, event, _, cx| {
-                if this.active && !this.saving && activate(event) {
-                    cx.emit(ModelEdit::ToggleEnabled(model_id.clone()));
-                    cx.stop_propagation();
-                }
-            }
-        }),
-        bounds.clone(),
-        cx,
-    );
-
-    let model_id = id.clone();
-    let vision_control = check_control(
-        &format!("vision-{id}"),
-        model.supports_vision,
-        interactive,
-        m::FONT_SIZE_MD,
-        focus.vision.clone(),
-        cx.listener(move |this, _, window, cx| {
-            window.focus(
-                &this.model_focus(&model_id).expect("model focus").vision,
-                cx,
-            );
-            if this.active && !this.saving {
-                let value = !this.model(&model_id).is_some_and(|m| m.supports_vision);
-                cx.emit(ModelEdit::SetVision(model_id.clone(), value));
-            }
-        }),
-        cx.listener({
-            let model_id = id.clone();
-            move |this, event, _, cx| {
-                if this.active && !this.saving && activate(event) {
-                    let value = !this.model(&model_id).is_some_and(|m| m.supports_vision);
-                    cx.emit(ModelEdit::SetVision(model_id.clone(), value));
-                    cx.stop_propagation();
-                }
-            }
-        }),
-        bounds.clone(),
-        cx,
-    )
-    .child("支持图片");
-
-    let model_id = id.clone();
-    let image_control = check_control(
-        &format!("image-{id}"),
-        can_generate && model.supports_image_generation,
-        interactive && can_generate,
-        m::FONT_SIZE_MD,
-        focus.image.clone(),
-        cx.listener(move |this, _, window, cx| {
-            window.focus(&this.model_focus(&model_id).expect("model focus").image, cx);
-            if this.active
-                && !this.saving
-                && this.provider_type(&model_id) == Some("openai_compatible")
-            {
-                let value = !this
-                    .model(&model_id)
-                    .is_some_and(|m| m.supports_image_generation);
-                cx.emit(ModelEdit::SetImageGeneration(model_id.clone(), value));
-            }
-        }),
-        cx.listener({
-            let model_id = id.clone();
-            move |this, event, _, cx| {
-                if this.active
-                    && !this.saving
-                    && this.provider_type(&model_id) == Some("openai_compatible")
-                    && activate(event)
-                {
-                    let value = !this
-                        .model(&model_id)
-                        .is_some_and(|m| m.supports_image_generation);
-                    cx.emit(ModelEdit::SetImageGeneration(model_id.clone(), value));
-                    cx.stop_propagation();
-                }
-            }
-        }),
-        bounds.clone(),
-        cx,
-    )
-    .child("支持生图");
-    let image_control = if can_generate {
-        image_control
+    let id = &model.id;
+    let controls = &this.controls[id];
+    let selected = *id == this.config.selected_model_id;
+    let raw = raw_model_id(model);
+    let name = if model.display_name.trim().is_empty() {
+        raw
     } else {
-        image_control.tooltip(|_, cx| TextTooltip::view("Anthropic 协议暂不支持图片生成", cx))
+        &model.display_name
     };
-
-    let context = this.contexts.get(&id).cloned().map(|select| {
-        div()
-            .id(format!("context-{id}"))
-            .relative()
-            .flex_none()
-            .w(px(m::SPACE_8 * 2.0))
-            .child(select)
-            .child(
-                canvas(|_, _, _| {}, {
-                    let bounds = bounds.clone();
-                    let id = id.clone();
-                    move |rect, _, _, _| {
-                        bounds.borrow_mut().insert(format!("context-{id}"), rect);
-                    }
-                })
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
+    let tip = if raw == name {
+        name.to_owned()
+    } else {
+        format!("{name} · {raw}")
+    };
+    let toggle = |vision: bool, cx: &mut Context<ModelListView>| {
+        let (prefix, title, checked, focus) = if vision {
+            ("vision", "识图", model.supports_vision, &controls.vision)
+        } else {
+            (
+                "image",
+                "生图",
+                can_generate && model.supports_image_generation,
+                &controls.image,
             )
-    });
-
-    let default_control = if !is_default && enabled {
-        Some(default_button(
-            &id,
-            interactive,
-            focus.default.clone(),
-            bounds.clone(),
+        };
+        let available = vision || can_generate;
+        let mid = id.clone();
+        let handle = focus.clone();
+        check_control(
+            &format!("{prefix}-{id}"),
+            checked,
+            this.active && !this.saving && available,
+            m::FONT_SIZE_MD,
+            focus.clone(),
+            cx.listener(move |this, _, window, cx| {
+                if !this.active || this.saving {
+                    return;
+                }
+                window.focus(&handle, cx);
+                cx.emit(if vision {
+                    ModelEdit::SetVision(mid.clone(), !checked)
+                } else {
+                    ModelEdit::SetImageGeneration(mid.clone(), !checked)
+                });
+            }),
+            this.bounds(),
             cx,
-        ))
-    } else {
-        None
+        )
+        .h(px(m::SPACE_8))
+        .justify_center()
+        .px(px(m::SPACE_1))
+        .rounded(px(m::RADIUS_SM))
+        .when(available, |d| {
+            d.focus_visible(|s| s.bg(c.primary_tint_strong))
+                .hover(|s| s.bg(c.primary_tint_soft))
+        })
+        .when(!available, |d| {
+            d.opacity(0.5)
+                .tooltip(|_, cx| TextTooltip::view("Anthropic 协议不支持生图", cx))
+        })
+        .child(title)
     };
-    let row_opacity = if enabled { 1.0 } else { 0.5 };
-    let row_bounds = bounds.clone();
-    let row_id = id.clone();
+    let mid = id.clone();
+    let default = this
+        .action(
+            format!("default-{id}"),
+            &controls.default,
+            !selected,
+            cx,
+            move |_, _, cx| {
+                cx.emit(ModelEdit::SetDefault(mid.clone()));
+            },
+        )
+        .flex_none()
+        .w(px(m::SPACE_8 * 2. + m::SPACE_2))
+        .justify_center()
+        .when(!selected, |d| d.text_color(c.text_muted))
+        .when(selected, |d| {
+            d.bg(c.primary_tint_soft)
+                .font_weight(FontWeight(500.))
+                .child(icon(IconName::Check, px(m::FONT_SIZE_SM)))
+        })
+        .child(if selected { "默认" } else { "设为默认" });
     div()
         .id(format!("model-row-{id}"))
         .relative()
         .flex()
         .items_center()
         .gap(px(m::SPACE_2))
-        .py(px(m::SPACE_2))
+        .py(px(m::SPACE_1))
         .border_t_1()
         .border_color(c.border_subtle)
-        .opacity(row_opacity)
-        .child(enabled_control)
         .child(
             div()
-                .size(px(m::SPACE_6))
-                .flex_none()
-                .rounded(px(m::RADIUS_MD))
-                .bg(c.bg_sunken)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(c.text_muted)
-                .child(icon(IconName::Bot, px(m::FONT_SIZE_MD))),
+                .id(format!("model-name-{id}"))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(m::FONT_SIZE_BASE))
+                .font_weight(FontWeight(500.))
+                .text_color(if selected {
+                    c.buddy_primary
+                } else {
+                    c.text_primary
+                })
+                .child(name.to_owned())
+                .tooltip(move |_, cx| TextTooltip::view(tip.clone(), cx)),
         )
-        .child(model_info(&model, provider_name, is_default, context, *c))
         .child(latency(model.latency_ms, *c))
-        .child(vision_control)
-        .child(image_control)
-        .children(default_control)
         .child(
-            canvas(
-                |_, _, _| {},
-                move |rect, _, _, _| {
-                    row_bounds
-                        .borrow_mut()
-                        .insert(format!("row-{row_id}"), rect);
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+            div()
+                .flex_none()
+                .text_size(px(m::FONT_SIZE_XS))
+                .text_color(c.text_muted)
+                .child("上下文"),
         )
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(m::SPACE_10 * 2.))
+                .child(controls.context.clone())
+                .child(this.record(format!("context-{id}"))),
+        )
+        .child(toggle(true, cx))
+        .child(toggle(false, cx))
+        .child(default)
+        .child(this.record(format!("row-{id}")))
 }

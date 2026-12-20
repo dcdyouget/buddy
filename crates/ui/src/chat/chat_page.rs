@@ -80,7 +80,7 @@ impl ChatPage {
         // 错误条随会话状态出现 / 消失
         cx.observe(&conversation, |this, conversation, cx| {
             if this.send_motion.as_ref().is_some_and(|motion| {
-                !conversation.read(cx).state.messages.iter().any(|message| message.id == motion.message_id())
+                !conversation.read(cx).state.messages.iter().rev().any(|message| message.id == motion.message_id())
             }) {
                 this.cancel_send(cx);
             }
@@ -95,22 +95,14 @@ impl ChatPage {
         cx.notify();
     }
 
-    /// Capture the accepted draft before clearing it, then animate into this message.
-    /// Call only for a new submission from the conversation page.
+    /// 仅在确认发送后调用。历史加载、重绘和切换页面不会触发入场。
     pub fn animate_send(&mut self, message_id: String, cx: &mut Context<Self>) {
         self.cancel_send(cx);
         if crate::accessibility::prefers_reduced_motion() {
             return;
         }
-        let composer = self.composer.read(cx);
-        // Attachments keep their own image rendering and loading state. A text
-        // snapshot cannot stand in for them, so preserve the real row instead.
-        if !composer.images().is_empty() {
-            return;
-        }
-        let Some(source) = composer.bounds() else { return; };
-        let Some(snapshot) = composer.text_area().read(cx).send_snapshot() else { return; };
-        let motion = super::send_motion::SendMotion::new(message_id, source.size.height, snapshot);
+        let height = self.composer.read(cx).expanded_height();
+        let motion = std::rc::Rc::new(super::send_motion::SendMotion::new(message_id, height));
         self.composer.update(cx, |composer, cx| {
             composer.send_motion = Some(motion.clone());
             cx.notify();
@@ -167,6 +159,9 @@ impl Render for ChatPage {
         if self.active && approval.is_some() && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
+        let setup = self.composer.read(cx).setup_label().filter(|_| {
+            self.conversation.read(cx).state.messages.is_empty() && error.is_none()
+        });
         let conversation = self.conversation.clone();
         let approval_id = approval.as_ref().map(|a| a.id.clone());
         let decide = self.actions.decide.clone();
@@ -196,11 +191,21 @@ impl Render for ChatPage {
                 linear_color_stop(c.surface_highlight, 0.),
                 linear_color_stop(Hsla::from(c.surface_highlight).opacity(0.), 0.38),
             )))
-            .child(div().flex_1().min_h_0().child(self.transcript.clone()))
+            .child(div().relative().flex_1().min_h_0().overflow_hidden()
+                .child(self.transcript.clone().cached(gpui::StyleRefinement::default().size_full()))
+                .when_some(setup, |d, label| d.child(
+                    super::drag::region(&self.drag_source)
+                        .absolute().top_0().left_0().size_full()
+                        .flex().flex_col().items_center().justify_center().gap(px(m::SPACE_2))
+                        .text_color(c.text_muted).text_size(px(m::FONT_SIZE_BASE))
+                        .child(div().text_color(c.buddy_primary).text_size(px(m::FONT_SIZE_LG))
+                            .font_weight(gpui::FontWeight(m::FONT_WEIGHT_EMPHASIS))
+                            .child(format!("{label}后即可提问")))
+                        .child("可以先写好问题，准备好后再发送。")
+                )))
             .when_some(error, |d, error| d.child(error_banner(&error, move |_, cx| conversation.update(cx, |c, cx| c.dismiss_error(cx)), cx)))
             .child(self.composer.clone())
             .child(crate::motion_effects::surface_sheen(("conversation-sheen", streaming as usize), c.buddy_primary, streaming))
-            .children(self.send_motion.as_ref().map(|motion| motion.overlay()))
             .children(drag_strips(&self.drag))
             .children(approval.map(|a| approval_panel(&a, self.actions.decide.clone(), window, cx)))
     }

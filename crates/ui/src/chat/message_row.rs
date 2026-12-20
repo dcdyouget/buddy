@@ -124,10 +124,18 @@ pub fn user_row_with_drag(text: impl IntoElement, cx: &App, source: DragSource) 
     user_row_with_motion(text, cx, source, None)
 }
 
-fn user_row_with_motion(text: impl IntoElement, cx: &App, source: DragSource, motion: Option<Rc<super::send_motion::SendMotion>>) -> AnyElement {
+fn user_row_with_motion(text: impl IntoElement, cx: &App, source: DragSource, motion: Option<super::send_motion::SendFrame>) -> AnyElement {
     let theme = cx.buddy_theme();
     let c = theme.colors;
-    let opacity = motion.as_ref().map_or(1.0, |motion| motion.bubble_opacity());
+    let surface = |d: Div| d
+        .rounded_tl(px(m::RADIUS_MD))
+        .rounded_tr(px(m::RADIUS_MD))
+        .rounded_br(px(m::RADIUS_MD))
+        .rounded_bl(px(m::RADIUS_SM))
+        .bg(c.user_bubble)
+        .border_1()
+        .border_color(c.user_bubble_border)
+        .shadow(box_shadows(theme.shadows.shadow_static));
     let bubble_bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
     let recorded_bounds = bubble_bounds.clone();
     let root_bounds = bubble_bounds.clone();
@@ -166,15 +174,25 @@ fn user_row_with_motion(text: impl IntoElement, cx: &App, source: DragSource, mo
                 .min_w_0()
                 .px(px(m::SPACE_3))
                 .py(px(m::SPACE_2))
-                .rounded_tl(px(m::RADIUS_MD))
-                .rounded_tr(px(m::RADIUS_MD))
-                .rounded_br(px(m::RADIUS_MD))
-                .rounded_bl(px(m::RADIUS_SM))
-                .opacity(opacity)
-                .bg(c.user_bubble)
-                .border_1()
-                .border_color(c.user_bubble_border)
-                .shadow(box_shadows(theme.shadows.shadow_static))
+                // 右边缘固定。只收放底色与描边，内容始终按最终宽度排版。
+                .map(|d| match motion {
+                    Some(frame) if frame.inset > px(0.) => {
+                        let edge = px(-1.);
+                        let shift = frame.inset / 2.;
+                        d.top(frame.rise)
+                            .opacity(frame.opacity)
+                            .border_1()
+                            .border_color(Hsla::transparent_black())
+                            .pl(px(m::SPACE_3) + shift)
+                            .pr(px(m::SPACE_3) - shift)
+                            .child(surface(div().absolute()
+                                .left(edge + frame.inset)
+                                .right(edge)
+                                .top(edge + frame.inset / 4.)
+                                .bottom(edge + frame.inset / 4.)))
+                    }
+                    _ => surface(d),
+                })
                 .text_color(c.text_primary)
                 .text_size(px(crate::theme_system::TextScale::body(cx)))
                 .line_height(relative(USER_LINE_HEIGHT))
@@ -182,13 +200,7 @@ fn user_row_with_motion(text: impl IntoElement, cx: &App, source: DragSource, mo
                 // Measurement only: no hitbox and no layout contribution.
                 .child(
                     gpui::canvas(
-                        move |bounds, window, _| {
-                            recorded_bounds.set(Some(bounds));
-                            if let Some(motion) = &motion {
-                                // The absolute child measures the inside of the 1px border.
-                                motion.record_target(bounds.dilate(px(1.)), window.content_mask().bounds);
-                            }
-                        },
+                        move |bounds, _, _| recorded_bounds.set(Some(bounds)),
                         |_, _, _, _| {},
                     )
                     .absolute()
@@ -219,7 +231,7 @@ pub(super) fn user_row_with_images_motion(
     window: &gpui::Window,
     cx: &App,
     source: DragSource,
-    motion: Option<Rc<super::send_motion::SendMotion>>,
+    motion: Option<super::send_motion::SendFrame>,
 ) -> AnyElement {
     if images.is_empty() {
         return user_row_with_motion(text, cx, source, motion);

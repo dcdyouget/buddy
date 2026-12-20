@@ -59,7 +59,9 @@ mod tests {
 
         let migrated = read_config(&dir).unwrap();
         assert_eq!(migrated.selected_model_id, "provider::model");
-        assert_eq!(migrated.providers[0].enabled_model_ids, ["provider::model"]);
+        assert!(!migrated.providers[0].catalog_synced);
+        let provider = serde_json::to_value(&migrated.providers[0]).unwrap();
+        assert!(provider.get("enabled_model_ids").is_none());
         assert_eq!(migrated.providers[0].api_key, "test-only-key");
         assert!(migrated.models[0].supports_vision);
         assert!(migrated.mcp_servers.is_empty());

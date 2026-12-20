@@ -16,6 +16,15 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("--glass-outline", "用户实机否决（白色描边观感为「四边白光」），v2 不迁移"),
 ];
 
+/// 服务商图标的明暗两套前景色，仅区分来源，选中与收藏状态仍使用 Buddy 主色。
+pub(crate) mod provider {
+    pub const CORAL: (u32, u32) = (0xC54E40, 0xFF9783);
+    pub const OCEAN: (u32, u32) = (0x2866C7, 0x86B4FF);
+    pub const COPPER: (u32, u32) = (0xAD542D, 0xF5AC84);
+    pub const JADE: (u32, u32) = (0x137459, 0x7FD5B7);
+    pub const TEAL: (u32, u32) = (0x147887, 0x76D0D9);
+}
+
 /// 随主题变化的颜色（浅 / 深各一份）
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -275,39 +284,39 @@ pub const LIGHT: Palette = Palette {
     border_default: Rgba { r: 0.168627, g: 0.156863, b: 0.149020, a: 0.100000 }, // #2B28261A
     border_strong: Rgba { r: 0.168627, g: 0.156863, b: 0.149020, a: 0.160000 }, // #2B282629
     border_subtle: Rgba { r: 0.168627, g: 0.156863, b: 0.149020, a: 0.065000 }, // #2B282611
-    buddy_primary: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 1.000000 }, // #5B5FE9FF
-    buddy_primary_100: Rgba { r: 0.886275, g: 0.890196, b: 0.988235, a: 1.000000 }, // #E2E3FCFF
-    buddy_primary_200: Rgba { r: 0.776471, g: 0.780392, b: 0.972549, a: 1.000000 }, // #C6C7F8FF
-    buddy_primary_300: Rgba { r: 0.662745, g: 0.670588, b: 0.952941, a: 1.000000 }, // #A9ABF3FF
-    buddy_primary_400: Rgba { r: 0.552941, g: 0.560784, b: 0.933333, a: 1.000000 }, // #8D8FEEFF
-    buddy_primary_50: Rgba { r: 0.945098, g: 0.945098, b: 0.996078, a: 1.000000 }, // #F1F1FEFF
-    buddy_primary_500: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 1.000000 }, // #5B5FE9FF
-    buddy_primary_600: Rgba { r: 0.290196, g: 0.305882, b: 0.831373, a: 1.000000 }, // #4A4ED4FF
-    buddy_primary_700: Rgba { r: 0.239216, g: 0.250980, b: 0.690196, a: 1.000000 }, // #3D40B0FF
-    buddy_primary_800: Rgba { r: 0.184314, g: 0.196078, b: 0.541176, a: 1.000000 }, // #2F328AFF
-    buddy_primary_900: Rgba { r: 0.121569, g: 0.129412, b: 0.376471, a: 1.000000 }, // #1F2160FF
-    code_bg: Rgba { r: 0.965804, g: 0.975529, b: 0.996863, a: 1.000000 }, // #F6F9FEFF
-    code_border: Rgba { r: 0.829020, g: 0.877647, b: 0.984314, a: 1.000000 }, // #D3E0FBFF
-    code_header_bg: Rgba { r: 0.940157, g: 0.957176, b: 0.994510, a: 1.000000 }, // #F0F4FEFF
-    code_syntax_comment: Rgba { r: 0.428078, g: 0.458980, b: 0.545333, a: 1.000000 }, // #6D758BFF
-    code_syntax_function: Rgba { r: 0.126275, g: 0.468549, b: 0.719529, a: 1.000000 }, // #2077B7FF
-    code_syntax_keyword: Rgba { r: 0.143451, g: 0.352000, b: 0.810118, a: 1.000000 }, // #255ACFFF
-    code_syntax_number: Rgba { r: 0.693098, g: 0.392471, b: 0.045961, a: 1.000000 }, // #B1640CFF
-    code_syntax_operator: Rgba { r: 0.139451, g: 0.264000, b: 0.539451, a: 1.000000 }, // #24438AFF
-    code_syntax_property: Rgba { r: 0.142039, g: 0.320941, b: 0.714588, a: 1.000000 }, // #2452B6FF
+    buddy_primary: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 1.000000 }, // #155B45FF
+    buddy_primary_100: Rgba { r: 0.854902, g: 0.937255, b: 0.898039, a: 1.000000 }, // #DAEFE5FF
+    buddy_primary_200: Rgba { r: 0.713725, g: 0.866667, b: 0.788235, a: 1.000000 }, // #B6DDC9FF
+    buddy_primary_300: Rgba { r: 0.513725, g: 0.760784, b: 0.647059, a: 1.000000 }, // #83C2A5FF
+    buddy_primary_400: Rgba { r: 0.274510, g: 0.588235, b: 0.458824, a: 1.000000 }, // #469675FF
+    buddy_primary_50: Rgba { r: 0.925490, g: 0.964706, b: 0.945098, a: 1.000000 }, // #ECF6F1FF
+    buddy_primary_500: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 1.000000 }, // #155B45FF
+    buddy_primary_600: Rgba { r: 0.062745, g: 0.298039, b: 0.223529, a: 1.000000 }, // #104C39FF
+    buddy_primary_700: Rgba { r: 0.054902, g: 0.258824, b: 0.196078, a: 1.000000 }, // #0E4232FF
+    buddy_primary_800: Rgba { r: 0.039216, g: 0.207843, b: 0.156863, a: 1.000000 }, // #0A3528FF
+    buddy_primary_900: Rgba { r: 0.027451, g: 0.164706, b: 0.125490, a: 1.000000 }, // #072A20FF
+    code_bg: Rgba { r: 0.968627, g: 0.980392, b: 0.972549, a: 1.000000 }, // #F7FAF8FF
+    code_border: Rgba { r: 0.850980, g: 0.901961, b: 0.874510, a: 1.000000 }, // #D9E6DFFF
+    code_header_bg: Rgba { r: 0.937255, g: 0.960784, b: 0.945098, a: 1.000000 }, // #EFF5F1FF
+    code_syntax_comment: Rgba { r: 0.392157, g: 0.458824, b: 0.423529, a: 1.000000 }, // #64756CFF
+    code_syntax_function: Rgba { r: 0.129412, g: 0.388235, b: 0.498039, a: 1.000000 }, // #21637FFF
+    code_syntax_keyword: Rgba { r: 0.066667, g: 0.356863, b: 0.274510, a: 1.000000 }, // #115B46FF
+    code_syntax_number: Rgba { r: 0.600000, g: 0.329412, b: 0.066667, a: 1.000000 }, // #995411FF
+    code_syntax_operator: Rgba { r: 0.203922, g: 0.305882, b: 0.266667, a: 1.000000 }, // #344E44FF
+    code_syntax_property: Rgba { r: 0.137255, g: 0.356863, b: 0.443137, a: 1.000000 }, // #235B71FF
     code_syntax_punctuation: Rgba { r: 0.368627, g: 0.356863, b: 0.349020, a: 1.000000 }, // #5E5B59FF
     code_syntax_special: Rgba { r: 0.610980, g: 0.440000, b: 0.328863, a: 1.000000 }, // #9C7054FF
-    code_syntax_string: Rgba { r: 0.107451, g: 0.548863, b: 0.517490, a: 1.000000 }, // #1B8C84FF
-    code_text: Rgba { r: 0.134510, g: 0.155294, b: 0.205098, a: 1.000000 }, // #222834FF
-    composer_glow: Rgba { r: 0.555451, g: 0.681882, b: 0.959216, a: 1.000000 }, // #8EAEF5FF
+    code_syntax_string: Rgba { r: 0.090196, g: 0.450980, b: 0.400000, a: 1.000000 }, // #177366FF
+    code_text: Rgba { r: 0.125490, g: 0.172549, b: 0.149020, a: 1.000000 }, // #202C26FF
+    composer_glow: Rgba { r: 0.427451, g: 0.682353, b: 0.580392, a: 1.000000 }, // #6DAE94FF
     composer_surface: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 1.000000 }, // #FFFFFFFF
     control_surface: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 1.000000 }, // #FFFFFFFF
     field_surface: Rgba { r: 0.168627, g: 0.156863, b: 0.149020, a: 0.045000 }, // #2B28260B
-    markdown_accent: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 1.000000 }, // #3E69CAFF
-    markdown_accent_line: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 0.380000 }, // #3E69CA61
-    markdown_accent_medium: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 0.240000 }, // #3E69CA3D
-    markdown_accent_soft: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 0.100000 }, // #3E69CA1A
-    markdown_accent_strong: Rgba { r: 0.142980, g: 0.341647, b: 0.778275, a: 1.000000 }, // #2457C6FF
+    markdown_accent: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 1.000000 }, // #246D54FF
+    markdown_accent_line: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 0.380000 }, // #246D5461
+    markdown_accent_medium: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 0.240000 }, // #246D543D
+    markdown_accent_soft: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 0.100000 }, // #246D541A
+    markdown_accent_strong: Rgba { r: 0.062745, g: 0.298039, b: 0.223529, a: 1.000000 }, // #104C39FF
     neutral_0: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 1.000000 }, // #FFFFFFFF
     neutral_100: Rgba { r: 0.960784, g: 0.956863, b: 0.949020, a: 1.000000 }, // #F5F4F2FF
     neutral_1000: Rgba { r: 0.070588, g: 0.066667, b: 0.062745, a: 1.000000 }, // #121110FF
@@ -321,75 +330,75 @@ pub const LIGHT: Palette = Palette {
     neutral_800: Rgba { r: 0.188235, g: 0.180392, b: 0.176471, a: 1.000000 }, // #302E2DFF
     neutral_900: Rgba { r: 0.133333, g: 0.129412, b: 0.125490, a: 1.000000 }, // #222120FF
     panel_surface: Rgba { r: 0.960784, g: 0.956863, b: 0.949020, a: 1.000000 }, // #F5F4F2FF
-    primary_tint_soft: Rgba { r: 0.945098, g: 0.945098, b: 0.996078, a: 1.000000 }, // #F1F1FEFF
-    primary_tint_strong: Rgba { r: 0.886275, g: 0.890196, b: 0.988235, a: 1.000000 }, // #E2E3FCFF
+    primary_tint_soft: Rgba { r: 0.925490, g: 0.964706, b: 0.945098, a: 1.000000 }, // #ECF6F1FF
+    primary_tint_strong: Rgba { r: 0.854902, g: 0.937255, b: 0.898039, a: 1.000000 }, // #DAEFE5FF
     state_error: Rgba { r: 0.862745, g: 0.149020, b: 0.149020, a: 1.000000 }, // #DC2626FF
-    state_info: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 1.000000 }, // #2563EBFF
+    state_info: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 1.000000 }, // #155B45FF
     state_success: Rgba { r: 0.086275, g: 0.639216, b: 0.290196, a: 1.000000 }, // #16A34AFF
     state_warning: Rgba { r: 0.850980, g: 0.466667, b: 0.023529, a: 1.000000 }, // #D97706FF
-    streaming_star_blue: Rgba { r: 0.298980, g: 0.498353, b: 0.935686, a: 1.000000 }, // #4C7FEFFF
-    streaming_star_blue_soft: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 0.520000 }, // #2563EB85
-    streaming_star_white: Rgba { r: 0.931608, g: 0.951059, b: 0.993725, a: 1.000000 }, // #EEF3FDFF
+    streaming_star_blue: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 1.000000 }, // #155B45FF
+    streaming_star_blue_soft: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 0.520000 }, // #155B4585
+    streaming_star_white: Rgba { r: 0.890196, g: 0.964706, b: 0.925490, a: 1.000000 }, // #E3F6ECFF
     surface_highlight: Rgba { r: 0.000000, g: 0.000000, b: 0.000000, a: 0.000000 }, // #00000000
     text_muted: Rgba { r: 0.368627, g: 0.356863, b: 0.349020, a: 1.000000 }, // #5E5B59FF
     text_on_primary: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 1.000000 }, // #FFFFFFFF
     text_primary: Rgba { r: 0.133333, g: 0.129412, b: 0.125490, a: 1.000000 }, // #222120FF
     text_tertiary: Rgba { r: 0.490196, g: 0.474510, b: 0.462745, a: 1.000000 }, // #7D7976FF
-    tool_ui_accent: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 1.000000 }, // #3E69CAFF
-    tool_ui_accent_medium: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 0.240000 }, // #3E69CA3D
-    tool_ui_accent_soft: Rgba { r: 0.241725, g: 0.412392, b: 0.793098, a: 0.100000 }, // #3E69CA1A
-    tool_ui_accent_strong: Rgba { r: 0.142980, g: 0.341647, b: 0.778275, a: 1.000000 }, // #2457C6FF
-    tool_ui_action: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 1.000000 }, // #2563EBFF
-    tool_ui_flow_highlight: Rgba { r: 0.589647, g: 0.706353, b: 0.962353, a: 1.000000 }, // #96B4F5FF
-    tool_ui_flow_secondary: Rgba { r: 0.126275, g: 0.468549, b: 0.719529, a: 1.000000 }, // #2077B7FF
-    user_bubble: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 0.075000 }, // #5B5FE913
-    user_bubble_border: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 0.140000 }, // #5B5FE924
+    tool_ui_accent: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 1.000000 }, // #246D54FF
+    tool_ui_accent_medium: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 0.240000 }, // #246D543D
+    tool_ui_accent_soft: Rgba { r: 0.141176, g: 0.427451, b: 0.329412, a: 0.100000 }, // #246D541A
+    tool_ui_accent_strong: Rgba { r: 0.062745, g: 0.298039, b: 0.223529, a: 1.000000 }, // #104C39FF
+    tool_ui_action: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 1.000000 }, // #155B45FF
+    tool_ui_flow_highlight: Rgba { r: 0.580392, g: 0.780392, b: 0.698039, a: 1.000000 }, // #94C7B2FF
+    tool_ui_flow_secondary: Rgba { r: 0.188235, g: 0.494118, b: 0.431373, a: 1.000000 }, // #307E6EFF
+    user_bubble: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 0.070000 }, // #155B4512
+    user_bubble_border: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 0.105000 }, // #155B451B
     window_inner_highlight: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.720000 }, // #FFFFFFB8
     window_outline: Rgba { r: 0.797569, g: 0.788471, b: 0.777098, a: 1.000000 }, // #CBC9C6FF
 };
 
 pub const DARK: Palette = Palette {
-    bg_canvas: Rgba { r: 0.094118, g: 0.090196, b: 0.098039, a: 1.000000 }, // #181719FF
-    bg_elevated: Rgba { r: 0.188235, g: 0.180392, b: 0.200000, a: 1.000000 }, // #302E33FF
+    bg_canvas: Rgba { r: 0.090196, g: 0.101961, b: 0.098039, a: 1.000000 }, // #171A19FF
+    bg_elevated: Rgba { r: 0.188235, g: 0.207843, b: 0.196078, a: 1.000000 }, // #303532FF
     bg_overlay: Rgba { r: 0.000000, g: 0.000000, b: 0.000000, a: 0.550000 }, // #0000008C
     bg_sunken: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.065000 }, // #FFFFFF11
-    bg_surface: Rgba { r: 0.109804, g: 0.105882, b: 0.117647, a: 1.000000 }, // #1C1B1EFF
+    bg_surface: Rgba { r: 0.109804, g: 0.125490, b: 0.117647, a: 1.000000 }, // #1C201EFF
     border_default: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.130000 }, // #FFFFFF21
     border_strong: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.190000 }, // #FFFFFF30
     border_subtle: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.085000 }, // #FFFFFF16
-    buddy_primary: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 1.000000 }, // #5B5FE9FF
-    buddy_primary_100: Rgba { r: 0.886275, g: 0.890196, b: 0.988235, a: 1.000000 }, // #E2E3FCFF
-    buddy_primary_200: Rgba { r: 0.776471, g: 0.780392, b: 0.972549, a: 1.000000 }, // #C6C7F8FF
-    buddy_primary_300: Rgba { r: 0.662745, g: 0.670588, b: 0.952941, a: 1.000000 }, // #A9ABF3FF
-    buddy_primary_400: Rgba { r: 0.552941, g: 0.560784, b: 0.933333, a: 1.000000 }, // #8D8FEEFF
-    buddy_primary_50: Rgba { r: 0.945098, g: 0.945098, b: 0.996078, a: 1.000000 }, // #F1F1FEFF
-    buddy_primary_500: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 1.000000 }, // #5B5FE9FF
-    buddy_primary_600: Rgba { r: 0.290196, g: 0.305882, b: 0.831373, a: 1.000000 }, // #4A4ED4FF
-    buddy_primary_700: Rgba { r: 0.239216, g: 0.250980, b: 0.690196, a: 1.000000 }, // #3D40B0FF
-    buddy_primary_800: Rgba { r: 0.184314, g: 0.196078, b: 0.541176, a: 1.000000 }, // #2F328AFF
-    buddy_primary_900: Rgba { r: 0.121569, g: 0.129412, b: 0.376471, a: 1.000000 }, // #1F2160FF
-    code_bg: Rgba { r: 0.070588, g: 0.066667, b: 0.078431, a: 1.000000 }, // #121114FF
-    code_border: Rgba { r: 0.092941, g: 0.163137, b: 0.331373, a: 1.000000 }, // #182A54FF
-    code_header_bg: Rgba { r: 0.079529, g: 0.105255, b: 0.179608, a: 1.000000 }, // #141B2EFF
-    code_syntax_comment: Rgba { r: 0.475451, g: 0.516706, b: 0.624863, a: 1.000000 }, // #79849FFF
-    code_syntax_function: Rgba { r: 0.114510, g: 0.518745, b: 0.593255, a: 1.000000 }, // #1D8497FF
-    code_syntax_keyword: Rgba { r: 0.469961, g: 0.620706, b: 0.951373, a: 1.000000 }, // #789EF3FF
+    buddy_primary: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    buddy_primary_100: Rgba { r: 0.847059, g: 0.945098, b: 0.894118, a: 1.000000 }, // #D8F1E4FF
+    buddy_primary_200: Rgba { r: 0.698039, g: 0.898039, b: 0.796078, a: 1.000000 }, // #B2E5CBFF
+    buddy_primary_300: Rgba { r: 0.603922, g: 0.854902, b: 0.741176, a: 1.000000 }, // #9ADABDFF
+    buddy_primary_400: Rgba { r: 0.560784, g: 0.831373, b: 0.701961, a: 1.000000 }, // #8FD4B3FF
+    buddy_primary_50: Rgba { r: 0.917647, g: 0.972549, b: 0.945098, a: 1.000000 }, // #EAF8F1FF
+    buddy_primary_500: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    buddy_primary_600: Rgba { r: 0.635294, g: 0.874510, b: 0.760784, a: 1.000000 }, // #A2DFC2FF
+    buddy_primary_700: Rgba { r: 0.360784, g: 0.713725, b: 0.564706, a: 1.000000 }, // #5CB690FF
+    buddy_primary_800: Rgba { r: 0.223529, g: 0.509804, b: 0.388235, a: 1.000000 }, // #398263FF
+    buddy_primary_900: Rgba { r: 0.137255, g: 0.337255, b: 0.250980, a: 1.000000 }, // #235640FF
+    code_bg: Rgba { r: 0.082353, g: 0.098039, b: 0.090196, a: 1.000000 }, // #151917FF
+    code_border: Rgba { r: 0.211765, g: 0.262745, b: 0.239216, a: 1.000000 }, // #36433DFF
+    code_header_bg: Rgba { r: 0.133333, g: 0.172549, b: 0.152941, a: 1.000000 }, // #222C27FF
+    code_syntax_comment: Rgba { r: 0.576471, g: 0.654902, b: 0.600000, a: 1.000000 }, // #93A799FF
+    code_syntax_function: Rgba { r: 0.509804, g: 0.784314, b: 0.843137, a: 1.000000 }, // #82C8D7FF
+    code_syntax_keyword: Rgba { r: 0.568627, g: 0.835294, b: 0.713725, a: 1.000000 }, // #91D5B6FF
     code_syntax_number: Rgba { r: 0.901647, g: 0.648000, b: 0.355529, a: 1.000000 }, // #E6A55BFF
-    code_syntax_operator: Rgba { r: 0.692235, g: 0.779765, b: 0.971765, a: 1.000000 }, // #B1C7F8FF
-    code_syntax_property: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 1.000000 }, // #81A5F3FF
+    code_syntax_operator: Rgba { r: 0.741176, g: 0.850980, b: 0.819608, a: 1.000000 }, // #BDD9D1FF
+    code_syntax_property: Rgba { r: 0.615686, g: 0.788235, b: 0.862745, a: 1.000000 }, // #9DC9DCFF
     code_syntax_punctuation: Rgba { r: 0.717647, g: 0.701961, b: 0.690196, a: 1.000000 }, // #B7B3B0FF
     code_syntax_special: Rgba { r: 0.922510, g: 0.722667, b: 0.492235, a: 1.000000 }, // #EBB87EFF
     code_syntax_string: Rgba { r: 0.470039, g: 0.790745, b: 0.588314, a: 1.000000 }, // #78CA96FF
-    code_text: Rgba { r: 0.846118, g: 0.889882, b: 0.985882, a: 1.000000 }, // #D8E3FBFF
-    composer_glow: Rgba { r: 0.212863, g: 0.383216, b: 0.919059, a: 1.000000 }, // #3662EAFF
-    composer_surface: Rgba { r: 0.152941, g: 0.149020, b: 0.164706, a: 1.000000 }, // #27262AFF
-    control_surface: Rgba { r: 0.188235, g: 0.180392, b: 0.200000, a: 1.000000 }, // #302E33FF
+    code_text: Rgba { r: 0.874510, g: 0.917647, b: 0.894118, a: 1.000000 }, // #DFEAE4FF
+    composer_glow: Rgba { r: 0.282353, g: 0.580392, b: 0.458824, a: 1.000000 }, // #489475FF
+    composer_surface: Rgba { r: 0.152941, g: 0.172549, b: 0.164706, a: 1.000000 }, // #272C2AFF
+    control_surface: Rgba { r: 0.188235, g: 0.207843, b: 0.196078, a: 1.000000 }, // #303532FF
     field_surface: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.055000 }, // #FFFFFF0E
-    markdown_accent: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 1.000000 }, // #81A5F3FF
-    markdown_accent_line: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 0.440000 }, // #81A5F370
-    markdown_accent_medium: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 0.280000 }, // #81A5F347
-    markdown_accent_soft: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 0.130000 }, // #81A5F321
-    markdown_accent_strong: Rgba { r: 0.640941, g: 0.743059, b: 0.967059, a: 1.000000 }, // #A3BDF7FF
+    markdown_accent: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    markdown_accent_line: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.440000 }, // #83CFAC70
+    markdown_accent_medium: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.280000 }, // #83CFAC47
+    markdown_accent_soft: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.130000 }, // #83CFAC21
+    markdown_accent_strong: Rgba { r: 0.635294, g: 0.874510, b: 0.760784, a: 1.000000 }, // #A2DFC2FF
     neutral_0: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 1.000000 }, // #FFFFFFFF
     neutral_100: Rgba { r: 0.960784, g: 0.956863, b: 0.949020, a: 1.000000 }, // #F5F4F2FF
     neutral_1000: Rgba { r: 0.070588, g: 0.066667, b: 0.062745, a: 1.000000 }, // #121110FF
@@ -402,34 +411,34 @@ pub const DARK: Palette = Palette {
     neutral_700: Rgba { r: 0.270588, g: 0.258824, b: 0.250980, a: 1.000000 }, // #454240FF
     neutral_800: Rgba { r: 0.188235, g: 0.180392, b: 0.176471, a: 1.000000 }, // #302E2DFF
     neutral_900: Rgba { r: 0.133333, g: 0.129412, b: 0.125490, a: 1.000000 }, // #222120FF
-    panel_surface: Rgba { r: 0.188235, g: 0.180392, b: 0.200000, a: 1.000000 }, // #302E33FF
-    primary_tint_soft: Rgba { r: 0.439216, g: 0.458824, b: 1.000000, a: 0.180000 }, // #7075FF2E
-    primary_tint_strong: Rgba { r: 0.439216, g: 0.458824, b: 1.000000, a: 0.300000 }, // #7075FF4C
-    state_error: Rgba { r: 0.862745, g: 0.149020, b: 0.149020, a: 1.000000 }, // #DC2626FF
-    state_info: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 1.000000 }, // #2563EBFF
-    state_success: Rgba { r: 0.086275, g: 0.639216, b: 0.290196, a: 1.000000 }, // #16A34AFF
-    state_warning: Rgba { r: 0.850980, g: 0.466667, b: 0.023529, a: 1.000000 }, // #D97706FF
-    streaming_star_blue: Rgba { r: 0.298980, g: 0.498353, b: 0.935686, a: 1.000000 }, // #4C7FEFFF
-    streaming_star_blue_soft: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 0.520000 }, // #2563EB85
-    streaming_star_white: Rgba { r: 0.931608, g: 0.951059, b: 0.993725, a: 1.000000 }, // #EEF3FDFF
+    panel_surface: Rgba { r: 0.188235, g: 0.207843, b: 0.196078, a: 1.000000 }, // #303532FF
+    primary_tint_soft: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.120000 }, // #83CFAC1F
+    primary_tint_strong: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.220000 }, // #83CFAC38
+    state_error: Rgba { r: 1.000000, g: 0.568627, b: 0.533333, a: 1.000000 }, // #FF9188FF
+    state_info: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    state_success: Rgba { r: 0.466667, g: 0.776471, b: 0.584314, a: 1.000000 }, // #77C695FF
+    state_warning: Rgba { r: 0.913725, g: 0.721569, b: 0.439216, a: 1.000000 }, // #E9B870FF
+    streaming_star_blue: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    streaming_star_blue_soft: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.520000 }, // #83CFAC85
+    streaming_star_white: Rgba { r: 0.890196, g: 0.964706, b: 0.925490, a: 1.000000 }, // #E3F6ECFF
     surface_highlight: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.045000 }, // #FFFFFF0B
     text_muted: Rgba { r: 0.717647, g: 0.701961, b: 0.690196, a: 1.000000 }, // #B7B3B0FF
-    text_on_primary: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 1.000000 }, // #FFFFFFFF
+    text_on_primary: Rgba { r: 0.050980, g: 0.168627, b: 0.125490, a: 1.000000 }, // #0D2B20FF
     text_primary: Rgba { r: 0.968627, g: 0.964706, b: 0.960784, a: 1.000000 }, // #F7F6F5FF
     text_tertiary: Rgba { r: 0.568627, g: 0.552941, b: 0.541176, a: 1.000000 }, // #918D8AFF
-    tool_ui_accent: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 1.000000 }, // #81A5F3FF
-    tool_ui_accent_medium: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 0.280000 }, // #81A5F347
-    tool_ui_accent_soft: Rgba { r: 0.504157, g: 0.645176, b: 0.954510, a: 0.130000 }, // #81A5F321
-    tool_ui_accent_strong: Rgba { r: 0.640941, g: 0.743059, b: 0.967059, a: 1.000000 }, // #A3BDF7FF
-    tool_ui_action: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 1.000000 }, // #2563EBFF
-    tool_ui_flow_highlight: Rgba { r: 0.589647, g: 0.706353, b: 0.962353, a: 1.000000 }, // #96B4F5FF
-    tool_ui_flow_secondary: Rgba { r: 0.126275, g: 0.468549, b: 0.719529, a: 1.000000 }, // #2077B7FF
-    user_bubble: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 0.190000 }, // #5B5FE930
-    user_bubble_border: Rgba { r: 0.662745, g: 0.670588, b: 0.952941, a: 0.220000 }, // #A9ABF338
+    tool_ui_accent: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    tool_ui_accent_medium: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.280000 }, // #83CFAC47
+    tool_ui_accent_soft: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.130000 }, // #83CFAC21
+    tool_ui_accent_strong: Rgba { r: 0.635294, g: 0.874510, b: 0.760784, a: 1.000000 }, // #A2DFC2FF
+    tool_ui_action: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 1.000000 }, // #83CFACFF
+    tool_ui_flow_highlight: Rgba { r: 0.745098, g: 0.917647, b: 0.843137, a: 1.000000 }, // #BEEAD7FF
+    tool_ui_flow_secondary: Rgba { r: 0.396078, g: 0.705882, b: 0.584314, a: 1.000000 }, // #65B495FF
+    user_bubble: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.130000 }, // #83CFAC21
+    user_bubble_border: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.160000 }, // #83CFAC29
     // 深色窗口边只比表面亮一级（≈ 白 10% 叠在 bg_surface 上）；原值为近白不透明色，
     // 在深色桌面上形成一圈白边。
     window_inner_highlight: Rgba { r: 1.000000, g: 1.000000, b: 1.000000, a: 0.050000 }, // #FFFFFF0D
-    window_outline: Rgba { r: 0.200000, g: 0.196078, b: 0.211765, a: 1.000000 }, // #333236FF
+    window_outline: Rgba { r: 0.203922, g: 0.231373, b: 0.215686, a: 1.000000 }, // #343B37FF
 };
 
 /// 阴影与发光（`box-shadow` / `filter: drop-shadow` 的逐层数据）
@@ -462,8 +471,8 @@ pub const LIGHT_SHADOWS: Shadows = Shadows {
         ShadowSpec { x: 0.0, y: 0.0, blur: 9.0, spread: 0.0, color: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 0.520000 }, inset: false }, // #2563EB85
     ],
     shadow_composer: &[
-        ShadowSpec { x: 0.0, y: 14.0, blur: 32.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.140000 }, inset: false }, // #231D1824
-        ShadowSpec { x: 0.0, y: 3.0, blur: 9.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.060000 }, inset: false }, // #231D180F
+        ShadowSpec { x: 0.0, y: 6.0, blur: 18.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.080000 }, inset: false }, // #231D1814
+        ShadowSpec { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.040000 }, inset: false }, // #231D180A
     ],
     shadow_floating_md: &[
         ShadowSpec { x: 0.0, y: 22.0, blur: 64.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.160000 }, inset: false }, // #231D1829
@@ -474,7 +483,7 @@ pub const LIGHT_SHADOWS: Shadows = Shadows {
         ShadowSpec { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.040000 }, inset: false }, // #231D180A
     ],
     shadow_focus: &[
-        ShadowSpec { x: 0.0, y: 0.0, blur: 0.0, spread: 3.0, color: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 0.100000 }, inset: false }, // #5B5FE91A
+        ShadowSpec { x: 0.0, y: 0.0, blur: 0.0, spread: 3.0, color: Rgba { r: 0.082353, g: 0.356863, b: 0.270588, a: 0.100000 }, inset: false }, // #155B451A
     ],
     shadow_static: &[
         ShadowSpec { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.040000 }, inset: false }, // #231D180A
@@ -502,8 +511,8 @@ pub const DARK_SHADOWS: Shadows = Shadows {
         ShadowSpec { x: 0.0, y: 0.0, blur: 9.0, spread: 0.0, color: Rgba { r: 0.145098, g: 0.388235, b: 0.921569, a: 0.520000 }, inset: false }, // #2563EB85
     ],
     shadow_composer: &[
-        ShadowSpec { x: 0.0, y: 14.0, blur: 32.0, spread: 0.0, color: Rgba { r: 0.000000, g: 0.000000, b: 0.000000, a: 0.350000 }, inset: false }, // #00000059
-        ShadowSpec { x: 0.0, y: 3.0, blur: 9.0, spread: 0.0, color: Rgba { r: 0.000000, g: 0.000000, b: 0.000000, a: 0.180000 }, inset: false }, // #0000002E
+        ShadowSpec { x: 0.0, y: 6.0, blur: 18.0, spread: 0.0, color: Rgba { r: 0.000000, g: 0.000000, b: 0.000000, a: 0.220000 }, inset: false }, // #00000038
+        ShadowSpec { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: Rgba { r: 0.000000, g: 0.000000, b: 0.000000, a: 0.110000 }, inset: false }, // #0000001C
     ],
     shadow_floating_md: &[
         ShadowSpec { x: 0.0, y: 22.0, blur: 64.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.160000 }, inset: false }, // #231D1829
@@ -514,7 +523,7 @@ pub const DARK_SHADOWS: Shadows = Shadows {
         ShadowSpec { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.040000 }, inset: false }, // #231D180A
     ],
     shadow_focus: &[
-        ShadowSpec { x: 0.0, y: 0.0, blur: 0.0, spread: 3.0, color: Rgba { r: 0.356863, g: 0.372549, b: 0.913725, a: 0.100000 }, inset: false }, // #5B5FE91A
+        ShadowSpec { x: 0.0, y: 0.0, blur: 0.0, spread: 3.0, color: Rgba { r: 0.513725, g: 0.811765, b: 0.674510, a: 0.100000 }, inset: false }, // #83CFAC1A
     ],
     shadow_static: &[
         ShadowSpec { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: Rgba { r: 0.137255, g: 0.113725, b: 0.094118, a: 0.040000 }, inset: false }, // #231D180A
@@ -585,12 +594,12 @@ pub mod metrics {
     pub const LETTER_SPACING_TIGHT: f32 = -0.01;
     /// `--letter-spacing-wide: 0.02em`
     pub const LETTER_SPACING_WIDE: f32 = 0.02;
-    /// `--font-weight-emphasis: 750`
-    pub const FONT_WEIGHT_EMPHASIS: f32 = 750.0;
-    /// `--font-weight-heading: 800`
-    pub const FONT_WEIGHT_HEADING: f32 = 800.0;
-    /// `--font-weight-regular: 650`
-    pub const FONT_WEIGHT_REGULAR: f32 = 650.0;
+    /// `--font-weight-emphasis: 600`
+    pub const FONT_WEIGHT_EMPHASIS: f32 = 600.0;
+    /// `--font-weight-heading: 650`
+    pub const FONT_WEIGHT_HEADING: f32 = 650.0;
+    /// `--font-weight-regular: 400`
+    pub const FONT_WEIGHT_REGULAR: f32 = 400.0;
     /// `--line-height-base: 1.5`
     pub const LINE_HEIGHT_BASE: f32 = 1.5;
     /// `--line-height-relaxed: 1.65`
@@ -601,56 +610,53 @@ pub mod metrics {
 
 /// 动效：时长 / 延迟为毫秒（延迟可为负）；缓动为 cubic-bezier 四参数
 pub mod motion {
-    /// The captured text travels with its surface. Hand off once both share the row's bounds.
-    pub const SEND_TRAVEL_MS: f32 = 300.0;
-    pub const SEND_FORM_MS: f32 = 85.0;
-    pub const SEND_HANDOFF_AT_MS: f32 = SEND_TRAVEL_MS;
-    pub const SEND_TOTAL_MS: u64 = 370;
-    pub const SEND_ARC_HEIGHT: f32 = 23.0;
-    pub const SEND_STRETCH: f32 = 14.0;
-    pub const SEND_SQUASH: f32 = 3.0;
-    /// Critically damped tracking of a row moving during flight, in radians/second.
-    pub const SEND_TARGET_FREQUENCY: f32 = 36.0;
-    pub const SEND_STATUS_AT_MS: f32 = 95.0;
-    pub const SEND_STATUS_FADE_MS: f32 = 100.0;
-    pub const SEND_DOCK_SETTLE_MS: f32 = 175.0;
-    pub const SEND_DOCK_FADE_MS: f32 = 100.0;
-    pub const SEND_DOCK_DIM: f32 = 0.10;
+    /// 右侧气泡先淡入、向上收稳，等待提示随后出现。首条消息与窗口展开并行。
+    pub const SEND_RISE: f32 = 18.0;
+    pub const SEND_INITIAL_OPACITY: f32 = 0.28;
+    pub const SEND_INSET: f32 = 8.0;
+    pub const SEND_RISE_MS: f32 = 190.0;
+    pub const SEND_FADE_MS: f32 = 96.0;
+    pub const SEND_DOCK_MS: f32 = 135.0;
+    pub const SEND_PENDING_AT_MS: f32 = 155.0;
+    pub const SEND_PENDING_FADE_MS: f32 = 105.0;
+    pub const SEND_OPEN_BUDGET_MS: f32 = 90.0;
+    pub const SEND_ROW_MS: f32 = SEND_PENDING_AT_MS + SEND_PENDING_FADE_MS;
+    pub const SEND_TOTAL_MS: u64 = (SEND_OPEN_BUDGET_MS + SEND_ROW_MS) as u64;
     /// 呼入：窗口从该缩放比例弹簧放大到原尺寸（macOS 26 聚焦搜索式）。
-    pub const SUMMON_START_SCALE: f32 = 0.94;
+    pub const SUMMON_START_SCALE: f32 = 0.97;
     /// 呼入弹簧刚度（质量 1）。
-    pub const SUMMON_STIFFNESS: f32 = 420.0;
+    pub const SUMMON_STIFFNESS: f32 = 730.0;
     /// 呼入弹簧阻尼比：略低于临界阻尼，落点干脆且几乎无回弹（回弹会被窗口边界裁切）。
     pub const SUMMON_DAMPING_RATIO: f32 = 0.86;
     /// 呼入淡入时长（毫秒），短于弹簧，先看清再落定。
-    pub const DURATION_SUMMON_FADE: u64 = 180;
+    pub const DURATION_SUMMON_FADE: u64 = 120;
     /// 呼入视为落定的时长（毫秒）；弹簧尾段肉眼不可见。
-    pub const DURATION_SUMMON: u64 = 320;
+    pub const DURATION_SUMMON: u64 = 240;
     /// 呼出：向中心收缩到该比例并淡出。
-    pub const DISMISS_END_SCALE: f32 = 0.96;
+    pub const DISMISS_END_SCALE: f32 = 0.98;
     /// 呼出时长（毫秒）。
-    pub const DURATION_DISMISS: u64 = 150;
+    pub const DURATION_DISMISS: u64 = 120;
     /// 呼出缓动（减速）：响应立即可见，不能用先慢后快的 ease-in。
     pub const EASE_DISMISS: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
     /// Tonal press feedback shared by compact controls.
     pub const BUTTON_PRESS_OPACITY: f32 = 0.88;
     /// Initial opacity for the first settled portion of streaming text.
     pub const STREAMING_SETTLE_START_OPACITY: f32 = 0.66;
-    /// New prose grows around the center of its final glyph cell (milliseconds).
+    /// New prose fades into its final glyph cell (milliseconds).
     pub const DURATION_STREAMING_REVEAL: i32 = 80;
-    pub const STREAMING_REVEAL_START_SCALE: f32 = 0.28;
+    pub const STREAMING_REVEAL_START_OPACITY: f32 = 0.45;
     /// Bound simultaneous entrances when a queued batch is flushed.
     pub const STREAMING_REVEAL_TRAIL: usize = 6;
     /// Show the inline waiting star after the text has paused (milliseconds).
     pub const STREAMING_STAR_IDLE_MS: f64 = 300.0;
     /// Surface edge light: one quiet pass on interaction, slower while generating.
-    pub const DURATION_SURFACE_SHEEN: u64 = 1400;
+    pub const DURATION_SURFACE_SHEEN: u64 = 950;
     /// Repeating surface light period in milliseconds.
     pub const DURATION_SURFACE_FLOW: u64 = 3600;
     /// Fraction of the surface width occupied by the soft edge light.
     pub const SURFACE_SHEEN_WIDTH: f32 = 0.36;
     /// Maximum brand tint opacity along the edge.
-    pub const SURFACE_SHEEN_OPACITY: f32 = 0.28;
+    pub const SURFACE_SHEEN_OPACITY: f32 = 0.14;
     /// Soft light falls off within this many pixels of the edge.
     pub const SURFACE_SHEEN_DEPTH: f32 = 10.0;
     /// `--delay-streaming-char-age-1: -32ms`
@@ -697,6 +703,6 @@ pub mod motion {
 pub mod fonts {
     /// `--font-mono: 'Fira Code', 'JetBrains Mono', 'SF Mono', 'Menlo', 'Consolas', monospace`
     pub const FONT_MONO: &[&str] = &["Fira Code", "JetBrains Mono", "SF Mono", "Menlo", "Consolas", "monospace"];
-    /// `--font-sans: 'Fira Code', 'JetBrains Mono', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`
-    pub const FONT_SANS: &[&str] = &["Fira Code", "JetBrains Mono", "Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "sans-serif"];
+    /// `--font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`
+    pub const FONT_SANS: &[&str] = &["-apple-system", "BlinkMacSystemFont", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "sans-serif"];
 }

@@ -5,7 +5,7 @@
 //! ```text
 //! startup ── 加载配置 / 历史 ──> empty        （启动后总是 empty：即使已有历史也不自动进入 conversation）
 //!
-//! empty ── 发送但缺 Provider / 默认模型 ──> noapikey ── 点击 ──> settings
+//! empty ── 缺 Provider / 默认模型 ──> settings（保留草稿）
 //! empty ── 有效配置发送 ──> streaming ── 完成 / 出错 / 停止 ──> conversation
 //! empty ── 点「展开」──> conversation
 //! conversation ── 发送 ──> （页面不变；streaming 与 conversation 共用一个对话页）
@@ -30,7 +30,7 @@
 pub enum Page {
     /// 空态（紧凑输入气泡）
     Empty,
-    /// 未配置 API Key
+    /// 上次请求认证失败
     NoApiKey,
     /// 对话（非流式）
     Conversation,
@@ -59,7 +59,7 @@ pub fn expands_window(from: Page, to: Page) -> bool {
 pub enum EmptySend {
     /// 空白输入：忽略
     Ignore,
-    /// 未配置 Provider 或默认模型：去 noapikey（草稿保留，不发送）
+    /// 未配置 Provider 或默认模型：去设置（草稿保留，不发送）
     NeedsKey,
     /// 图片但模型不支持
     ImagesUnsupported,
@@ -113,7 +113,8 @@ impl PageState {
     pub fn base_page(&self) -> Page {
         match self.current {
             Page::Settings => self.previous.unwrap_or(Page::Empty),
-            Page::HistorySearch => self.previous.unwrap_or(Page::Conversation),
+            Page::HistorySearch if self.previous == Some(Page::Streaming) => Page::Streaming,
+            Page::HistorySearch => Page::Conversation,
             page => page,
         }
     }
@@ -145,10 +146,10 @@ impl PageState {
         self.set_page(if previous.is_compact() { Page::Conversation } else { previous })
     }
 
-    /// 仅对话页可进入搜索；再次触发恢复原对话。
+    /// 紧凑输入区和对话页均可搜索；再次触发恢复原页面。
     pub fn toggle_history_search(&mut self) -> bool {
         match self.current {
-            Page::Conversation | Page::Streaming => self.set_page(Page::HistorySearch),
+            Page::Empty | Page::Conversation | Page::Streaming => self.set_page(Page::HistorySearch),
             Page::HistorySearch => self.set_page(self.previous.unwrap_or(Page::Conversation)),
             _ => false,
         }
@@ -169,6 +170,11 @@ impl PageState {
     /// 流式结束后的落点（v1 `useStreaming.ts`：done / aborted / 出错后 `setPage`）：
     /// 401 / unauthorized 去 noapikey，其余去 conversation
     pub fn stream_finished(&mut self, needs_api_key: bool) -> bool {
+        if self.current == Page::Settings {
+            // 允许边生成边进入设置。后台回答完成时不要丢弃正在编辑的表单。
+            self.previous = Some(if needs_api_key { Page::NoApiKey } else { Page::Conversation });
+            return false;
+        }
         if self.current == Page::HistorySearch {
             // 搜索不因后台生成完成或鉴权失败而退出；错误仍保留在对话中。
             self.previous = Some(Page::Conversation);
@@ -188,8 +194,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_only_opens_from_chat_and_survives_background_completion() {
-        for page in [Page::Empty, Page::NoApiKey, Page::Settings] {
+    fn compact_search_uses_conversation_size_and_can_return_to_input() {
+        let mut state = at(Page::Empty);
+        assert!(state.toggle_history_search());
+        assert_eq!(state.base_page(), Page::Conversation);
+        assert!(state.toggle_history_search());
+        assert_eq!(state.current(), Page::Empty);
+    }
+
+    #[test]
+    fn settings_remain_open_while_a_reply_finishes() {
+        let mut state = at(Page::Streaming);
+        state.set_page(Page::Settings);
+        assert!(!state.stream_finished(false));
+        assert_eq!(state.current(), Page::Settings);
+        state.close_settings();
+        assert_eq!(state.current(), Page::Conversation);
+    }
+
+    #[test]
+    fn search_survives_background_completion() {
+        for page in [Page::NoApiKey, Page::Settings] {
             let mut state = at(page);
             assert!(!state.toggle_history_search());
             assert_eq!(state.current(), page);

@@ -2168,7 +2168,7 @@ mod tests {
             name: "MiniMax".into(),
             base_url: "https://api.minimaxi.com/v1".into(),
             api_key: String::new(),
-            enabled_model_ids: vec![],
+            catalog_synced: true,
             provider_type: "openai_compatible".into(),
             compat: None,
         };

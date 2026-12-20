@@ -21,11 +21,13 @@ impl Composer {
                 d.bg(c.bg_sunken).text_color(c.text_primary)
             })
             .when(self.enabled, |d| {
-                d.track_focus(&self.more_focus)
+                d.cursor_pointer()
+                    .track_focus(&self.more_focus)
                     .focus_visible(|s| s.bg(c.primary_tint_soft))
                     .hover(|s| s.bg(c.bg_sunken).text_color(c.text_primary))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.more_open = !this.more_open;
+                        this.more_selection = 0;
                         window.focus(&this.more_focus, cx);
                         cx.notify();
                     }))
@@ -37,9 +39,17 @@ impl Composer {
                             }
                             "enter" | "space" if this.more_open => {
                                 this.more_open = false;
-                                cx.emit(ComposerEvent::SearchHistory);
+                                cx.emit(if this.more_selection == 0 {
+                                    ComposerEvent::SearchHistory
+                                } else {
+                                    ComposerEvent::OpenSettings
+                                });
                             }
-                            "enter" | "space" | "down" | "up" => this.more_open = true,
+                            "down" | "up" if this.more_open => this.more_selection ^= 1,
+                            "enter" | "space" | "down" | "up" => {
+                                this.more_selection = usize::from(event.keystroke.key == "up");
+                                this.more_open = true;
+                            }
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -91,33 +101,54 @@ impl Composer {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .id("search-history-command")
-                    .debug_selector(|| "search-history-command".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(m::SPACE_2))
-                    .px(px(m::SPACE_2))
-                    .py(px(m::SPACE_2))
-                    .rounded(px(m::RADIUS_SM))
-                    .bg(c.primary_tint_soft)
-                    .text_color(c.text_primary)
-                    .text_size(px(m::FONT_SIZE_SM))
-                    .hover(|s| s.bg(c.bg_sunken))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.more_open = false;
-                        cx.emit(ComposerEvent::SearchHistory);
-                        cx.notify();
-                    }))
-                    .child(icon(IconName::Search, px(m::FONT_SIZE_MD)))
-                    .child(div().flex_1().child("搜索历史"))
-                    .child(
-                        div()
-                            .text_color(c.text_tertiary)
-                            .text_size(px(m::FONT_SIZE_XS))
-                            .child(crate::chat::history_search::SHORTCUT_LABEL),
+            .children(
+                [
+                    (
+                        "search-history-command",
+                        "搜索历史",
+                        IconName::Search,
+                        ComposerEvent::SearchHistory,
                     ),
+                    (
+                        "settings-command",
+                        "设置",
+                        IconName::Settings,
+                        ComposerEvent::OpenSettings,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (id, label, glyph, event))| {
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.into())
+                        .flex()
+                        .items_center()
+                        .gap(px(m::SPACE_2))
+                        .px(px(m::SPACE_2))
+                        .py(px(m::SPACE_2))
+                        .rounded(px(m::RADIUS_SM))
+                        .when(self.more_selection == index, |d| d.bg(c.primary_tint_soft))
+                        .text_color(c.text_primary)
+                        .text_size(px(m::FONT_SIZE_SM))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c.bg_sunken))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.more_open = false;
+                            cx.emit(event.clone());
+                            cx.notify();
+                        }))
+                        .child(icon(glyph, px(m::FONT_SIZE_MD)))
+                        .child(div().flex_1().child(label))
+                        .when(index == 0, |d| {
+                            d.child(
+                                div()
+                                    .text_color(c.text_tertiary)
+                                    .text_size(px(m::FONT_SIZE_XS))
+                                    .child(crate::chat::history_search::SHORTCUT_LABEL),
+                            )
+                        })
+                }),
             )
     }
 }

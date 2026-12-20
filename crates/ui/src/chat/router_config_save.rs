@@ -1,8 +1,14 @@
 //! 配置写入以最后成功版本为基底；菜单的即时选中反馈不进入后继写入快照。
 use buddy_engine::models::AppConfig;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(super) struct ConfigSaveState {
-    committed: AppConfig,
+    // 菜单写入在后台基于只读快照生成候选配置，主线程无需复制整个目录。
+    committed: Arc<AppConfig>,
+    optimistic_favorites: BTreeMap<String, (u64, bool)>,
     sequence: u64,
     optimistic_selection: Option<(u64, String)>,
 }
@@ -10,14 +16,16 @@ pub(super) struct ConfigSaveState {
 impl ConfigSaveState {
     pub(super) fn new(config: AppConfig) -> Self {
         Self {
-            committed: config,
+            committed: Arc::new(config),
+            optimistic_favorites: BTreeMap::new(),
             sequence: 0,
             optimistic_selection: None,
         }
     }
 
     pub(super) fn reset(&mut self, config: AppConfig) {
-        self.committed = config;
+        self.committed = Arc::new(config);
+        self.optimistic_favorites.clear();
         self.optimistic_selection = None;
     }
 
@@ -29,22 +37,56 @@ impl ConfigSaveState {
         self.sequence
     }
 
-    pub(super) fn config(&self) -> AppConfig {
+    pub(super) fn begin_favorite(&mut self, id: String, enabled: bool) -> u64 {
+        let sequence = self.begin(None);
+        self.optimistic_favorites.insert(id, (sequence, enabled));
+        sequence
+    }
+
+    pub(super) fn snapshot(&self) -> Arc<AppConfig> {
         self.committed.clone()
     }
 
-    /// 每个成功写入都更新基底；仅把更晚的菜单选中覆盖到可见配置上。
-    pub(super) fn complete(&mut self, sequence: u64, config: AppConfig) -> AppConfig {
-        self.committed = config.clone();
-        let mut visible = config;
-        if let Some((pending, id)) = &self.optimistic_selection {
-            if *pending > sequence {
-                visible.selected_model_id = id.clone();
+    pub(super) fn config(&self) -> AppConfig {
+        (*self.committed).clone()
+    }
+
+    /// 按实际写入顺序确认或回滚。后续尚未完成的菜单操作只覆盖界面，不污染保存基底。
+    pub(super) fn finish_menu(
+        &mut self,
+        sequence: u64,
+        saved: Option<AppConfig>,
+    ) -> (String, BTreeSet<String>) {
+        if let Some(config) = saved {
+            self.committed = Arc::new(config);
+        }
+        self.optimistic_favorites
+            .retain(|_, (pending, _)| *pending > sequence);
+        self.optimistic_selection
+            .take_if(|(pending, _)| *pending <= sequence);
+        let exists = |id: &String| self.committed.models.iter().any(|m| &m.id == id);
+        let selected = self
+            .optimistic_selection
+            .as_ref()
+            .map(|(_, id)| id)
+            .filter(|id| exists(id))
+            .unwrap_or(&self.committed.selected_model_id)
+            .clone();
+        let mut favorites = self.committed.favorite_model_ids.clone();
+        for (id, (_, enabled)) in &self.optimistic_favorites {
+            if *enabled && exists(id) {
+                favorites.insert(id.clone());
             } else {
-                self.optimistic_selection = None;
+                favorites.remove(id);
             }
         }
-        visible
+        (selected, favorites)
+    }
+
+    pub(super) fn complete(&mut self, sequence: u64, mut config: AppConfig) -> AppConfig {
+        (config.selected_model_id, config.favorite_model_ids) =
+            self.finish_menu(sequence, Some(config.clone()));
+        config
     }
 }
 
@@ -61,7 +103,7 @@ mod tests {
             name: "测试".into(),
             base_url: "https://example.invalid".into(),
             api_key: "test".into(),
-            enabled_model_ids: vec!["p::a".into(), "p::b".into()],
+            catalog_synced: true,
             provider_type: "openai_compatible".into(),
             compat: None,
         });
@@ -130,5 +172,65 @@ mod tests {
         let last_config = apply_model_edit(&state.config(), &ModelEdit::SetDefault("p::a".into()));
         assert_eq!(state.complete(last, last_config).selected_model_id, "p::a");
         assert_eq!(state.config().selected_model_id, "p::a");
+    }
+
+    #[test]
+    fn pending_favorites_are_visible_but_do_not_leak_into_earlier_saves() {
+        let mut state = ConfigSaveState::new(config());
+        let edit = state.begin(None);
+        let change = state.begin_favorite("p::b".into(), true);
+        let select = state.begin(Some("p::b".into()));
+        let candidate = apply_model_edit(
+            &state.snapshot(),
+            &ModelEdit::SetVision("p::a".into(), true),
+        );
+        let visible = state.complete(edit, candidate);
+        assert!(visible.favorite_model_ids.contains("p::b"));
+        assert_eq!(visible.selected_model_id, "p::b");
+        assert!(state.snapshot().favorite_model_ids.is_empty());
+        let favorite = apply_model_edit(
+            &state.snapshot(),
+            &ModelEdit::SetFavorite("p::b".into(), true),
+        );
+        let (selected, ids) = state.finish_menu(change, Some(favorite));
+        assert_eq!(selected, "p::b");
+        assert!(ids.contains("p::b"));
+        // 选择写入失败时，回退到最后一次成功的选择，并保留已保存的收藏和模型参数。
+        let (selected, ids) = state.finish_menu(select, None);
+        assert_eq!(selected, "p::a");
+        assert!(ids.contains("p::b"));
+        assert!(state.snapshot().models[0].supports_vision);
+    }
+
+    #[test]
+    fn favorite_rollback_keeps_later_actions_for_the_same_and_other_models() {
+        let mut state = ConfigSaveState::new(config());
+        let add = state.begin_favorite("p::a".into(), true);
+        let remove = state.begin_favorite("p::a".into(), false);
+        let other = state.begin_favorite("p::b".into(), true);
+        let added = apply_model_edit(
+            &state.snapshot(),
+            &ModelEdit::SetFavorite("p::a".into(), true),
+        );
+        let (_, ids) = state.finish_menu(add, Some(added));
+        assert_eq!(ids, ["p::b".to_owned()].into());
+        let (_, ids) = state.finish_menu(remove, None);
+        assert_eq!(ids, ["p::a".to_owned(), "p::b".to_owned()].into());
+        let (_, ids) = state.finish_menu(other, None);
+        assert_eq!(ids, ["p::a".to_owned()].into());
+        assert!(state.optimistic_favorites.is_empty());
+    }
+
+    #[test]
+    fn refreshed_catalog_cannot_resurrect_removed_menu_targets() {
+        let mut state = ConfigSaveState::new(config());
+        let refresh = state.begin(None);
+        state.begin(Some("p::b".into()));
+        state.begin_favorite("p::b".into(), true);
+        let mut smaller = state.config();
+        smaller.models.pop();
+        let visible = state.complete(refresh, smaller);
+        assert_eq!(visible.selected_model_id, "p::a");
+        assert!(visible.favorite_model_ids.is_empty());
     }
 }

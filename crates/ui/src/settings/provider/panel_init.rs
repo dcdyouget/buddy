@@ -6,9 +6,9 @@ use crate::settings::{
     select::{SettingsSelect, SettingsSelectChanged},
 };
 use crate::theme_system::tokens::metrics as m;
-use buddy_engine::chat::ChatEngine;
-use gpui::{px, AppContext, Context};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+
+use gpui::{AppContext, Context, px};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub(super) const THINKING_OPTIONS: [(&str, &str); 6] = [
     ("openai", "openai (reasoning_effort)"),
@@ -21,7 +21,16 @@ pub(super) const THINKING_OPTIONS: [(&str, &str); 6] = [
 
 impl AddProviderPanel {
     /// 构建面板；调用方可在每次进入时调用 [`Self::reset`]。
-    pub fn new(engine: Arc<ChatEngine>, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let provider_search =
+            cx.new(|cx| SettingsField::with_id("provider-search", "搜索服务商或域名", cx));
+        let manual_id =
+            cx.new(|cx| SettingsField::with_id("manual-id", "仅在不支持获取列表时填写", cx));
+        let name_field =
+            cx.new(|cx| SettingsField::with_id("provider-name", "选填，默认使用域名", cx));
+        for field in [&provider_search, &manual_id, &name_field] {
+            field.update(cx, |field, cx| field.full_width(true, cx));
+        }
         let url_field =
             cx.new(|cx| SettingsField::with_id("provider-url", "https://api.example.com/v1", cx));
         let key_field = cx.new(|cx| SettingsField::with_id("provider-key", "sk-...", cx));
@@ -55,30 +64,56 @@ impl AddProviderPanel {
         thinking_select.update(cx, |select, cx| select.set_width(px(m::SPACE_8 * 8.0), cx));
         max_tokens_select.update(cx, |select, cx| select.set_width(px(m::SPACE_8 * 8.0), cx));
         let mut panel = Self {
-            engine,
             form: ProviderForm::new(),
             active: true,
             saving: false,
             focus: cx.focus_handle(),
             focus_nav: ProviderFocus::new(cx),
+            provider_search,
+            manual_id,
+            name_field,
+            configured: Default::default(),
+            edit_url: false,
             url_field,
             key_field,
             protocol,
             thinking_select,
             max_tokens_select,
             compat_open: false,
-            model_context: vec![],
             subscriptions: vec![],
-            model_subscription_start: 0,
             bounds: Rc::new(RefCell::new(BTreeMap::new())),
             drag_source: crate::chat::drag::default_drag_source(),
         };
+        panel.subscriptions.push(cx.subscribe(
+            &panel.provider_search,
+            |this, _, _: &SettingsFieldEvent, cx| {
+                this.focus_nav.sidebar.set_offset(gpui::Point::default());
+                cx.notify();
+            },
+        ));
+        panel.subscriptions.push(
+            cx.subscribe(&panel.manual_id, |_, _, _: &SettingsFieldEvent, cx| {
+                cx.notify()
+            }),
+        );
+        panel.subscriptions.push(cx.subscribe(
+            &panel.name_field,
+            |this, field, _: &SettingsFieldEvent, cx| {
+                this.form.name = field.read(cx).text(cx);
+                cx.notify();
+            },
+        ));
         panel.subscriptions.push(cx.subscribe(
             &panel.url_field,
             |this, _, event: &SettingsFieldEvent, cx| {
                 if *event == SettingsFieldEvent::Changed {
                     let value = this.url_field.read(cx).text(cx);
+                    let previous = this.form.revision;
                     this.form.set_url(value);
+                    if this.form.revision != previous {
+                        this.manual_id
+                            .update(cx, |field, cx| field.set_text("", cx));
+                    }
                     cx.notify();
                 }
             },
@@ -88,7 +123,12 @@ impl AddProviderPanel {
             |this, _, event: &SettingsFieldEvent, cx| {
                 if *event == SettingsFieldEvent::Changed {
                     let value = this.key_field.read(cx).text(cx);
+                    let previous = this.form.revision;
                     this.form.set_key(value);
+                    if this.form.revision != previous {
+                        this.manual_id
+                            .update(cx, |field, cx| field.set_text("", cx));
+                    }
                     cx.notify();
                 }
             },
@@ -102,7 +142,12 @@ impl AddProviderPanel {
                     "openai_compatible"
                 };
                 if this.form.preset.as_deref() == Some("custom") {
+                    let previous = this.form.revision;
                     this.form.set_protocol(protocol.into());
+                    if this.form.revision != previous {
+                        this.manual_id
+                            .update(cx, |field, cx| field.set_text("", cx));
+                    }
                 }
                 cx.notify();
             },
@@ -133,8 +178,6 @@ impl AddProviderPanel {
                 cx.notify();
             },
         ));
-        panel.model_subscription_start = panel.subscriptions.len();
-        panel.sync_children(cx);
         panel
     }
 }

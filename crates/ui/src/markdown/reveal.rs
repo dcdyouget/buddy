@@ -5,10 +5,10 @@
 //! source character first appeared so a later batch cannot restart older
 //! characters' animations.
 
-use super::zed_markdown::{MarkdownGlyphScale, MarkdownStyle};
+use super::zed_markdown::{MarkdownVeil, MarkdownStyle};
 use crate::markdown::normalize::EMPHASIS_GUARD;
 use crate::theme_system::tokens::motion;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A source-indexed reveal clock for one Markdown row.
@@ -74,7 +74,7 @@ impl RevealTimeline {
         self.finish_state(was_live, live);
     }
 
-    /// Scale the newest visible graphemes. Returns whether another frame is
+    /// Fade in the newest visible graphemes. Returns whether another frame is
     /// needed. Reduced motion leaves the style untouched and schedules none.
     pub fn decorate(
         &mut self,
@@ -83,13 +83,13 @@ impl RevealTimeline {
         reduce_motion: bool,
     ) -> bool {
         self.prune(now_ms);
-        let scales = &mut style.decorations.glyph_scales;
-        scales.clear();
+        style.decorations.veil = None;
         if reduce_motion || self.active.is_empty() {
             return false;
         }
 
         let duration = f64::from(motion::DURATION_STREAMING_REVEAL);
+        let mut progress = HashMap::new();
         // A stop or background flush can append a whole reply in one update.
         // Limit the effect to the reading edge even on that frame.
         for (at, grapheme) in self.source.grapheme_indices(true).rev().take(motion::STREAMING_REVEAL_TRAIL) {
@@ -99,14 +99,21 @@ impl RevealTimeline {
             }
             let t = ((now_ms - first) / duration).clamp(0.0, 1.0) as f32;
             let eased = t * t * (3.0 - 2.0 * t);
-            let start = motion::STREAMING_REVEAL_START_SCALE;
-            scales.push(MarkdownGlyphScale {
-                source_range: at..at + grapheme.len(),
-                scale: start + (1.0 - start) * eased,
-            });
+            // The renderer looks up individual source characters, including
+            // combining marks. Give every part of the grapheme the same clock.
+            for (offset, _) in grapheme.char_indices() {
+                progress.insert(at + offset, eased);
+            }
         }
-        scales.reverse();
-        !scales.is_empty()
+        if progress.is_empty() {
+            return false;
+        }
+        style.decorations.veil = Some(MarkdownVeil {
+            start_color: style.base_text_style.color,
+            start_opacity: motion::STREAMING_REVEAL_START_OPACITY,
+            progress: Arc::new(move |at| progress.get(&at).copied()),
+        });
+        true
     }
 
     fn prune(&mut self, now_ms: f64) {
@@ -211,25 +218,26 @@ mod tests {
     }
 
     #[test]
-    fn scale_uses_the_first_appearance_of_the_whole_grapheme() {
+    fn fade_uses_the_first_appearance_of_the_whole_grapheme() {
         let mut timeline = RevealTimeline::default();
         let mut style = MarkdownStyle::default();
         timeline.observe("e", 0.0, true);
         let source = "e\u{301}好";
         timeline.observe(source, 40.0, true);
         assert!(timeline.decorate(&mut style, 40.0, false));
-        let scales = &style.decorations.glyph_scales;
-        assert_eq!(scales.len(), 2);
-        assert_eq!(&source[scales[0].source_range.clone()], "e\u{301}");
-        assert_eq!(&source[scales[1].source_range.clone()], "好");
-        assert!(scales[0].scale > scales[1].scale && scales[0].scale < 1.0);
-        assert_eq!(scales[1].scale, motion::STREAMING_REVEAL_START_SCALE);
+        let progress = &style.decorations.veil.as_ref().unwrap().progress;
+        assert_eq!(progress(0), progress(1));
+        assert!(progress(0).unwrap() > 0.0 && progress(0).unwrap() < 1.0);
+        assert_eq!(progress(3), Some(0.0));
+        assert!(style.decorations.glyph_scales.is_empty());
 
         timeline.observe(source, 41.0, false);
         assert!(timeline.decorate(&mut style, 81.0, false));
-        assert_eq!(style.decorations.glyph_scales.len(), 1);
+        let progress = &style.decorations.veil.as_ref().unwrap().progress;
+        assert_eq!(progress(0), None);
+        assert!(progress(3).is_some());
         assert!(!timeline.decorate(&mut style, 121.0, false));
-        assert!(style.decorations.glyph_scales.is_empty());
+        assert!(style.decorations.veil.is_none());
     }
 
     #[test]
@@ -239,11 +247,11 @@ mod tests {
         let source = "汉".repeat(1000);
         timeline.observe(&source, 0.0, true);
         assert!(timeline.decorate(&mut style, 0.0, false));
-        let scales = &style.decorations.glyph_scales;
-        assert_eq!(scales.len(), motion::STREAMING_REVEAL_TRAIL);
-        assert_eq!(scales.last().unwrap().source_range.end, source.len());
+        let progress = &style.decorations.veil.as_ref().unwrap().progress;
+        assert_eq!(source.char_indices().filter(|(i, _)| progress(*i).is_some()).count(), motion::STREAMING_REVEAL_TRAIL);
+        assert_eq!(progress(source.len() - "汉".len()), Some(0.0));
         assert!(!timeline.decorate(&mut style, 1.0, true));
-        assert!(style.decorations.glyph_scales.is_empty());
+        assert!(style.decorations.veil.is_none());
     }
 
     #[test]

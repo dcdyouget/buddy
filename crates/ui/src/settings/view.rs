@@ -3,29 +3,33 @@
 //! 设置层始终复用同一个实体；退出绘制不再注册鼠标 / 键盘处理，避免透明层吞掉底层点击。
 
 use super::model_list::ModelListView;
+use super::select::{SettingsSelect, SettingsSelectChanged};
 use super::{
     panel::SlideMotion,
     provider::{AddProviderPanel, ProviderEvent},
     provider_form::ProviderSubmission,
 };
+use crate::text_area::SEND_KEYS;
 use crate::{
     chat::drag::{self, DragSource},
     icons::{IconName, icon},
     theme_system::{BuddyTheme, tokens::metrics as m},
 };
-use buddy_engine::chat::ChatEngine;
+
 use buddy_engine::models::{AppConfig, Theme, WebSearchBackend};
 use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, Pixels,
     Render, ScrollHandle, Subscription, Window, canvas, div, prelude::*, px,
 };
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc};
 
 /// 偏好设置项；保存中 / 失败状态按项回传到对应控件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreferenceKind {
     /// 呼出快捷键。
     Hotkey,
+    /// 发送快捷键。
+    SendKey,
     /// 浅 / 深外观。
     Theme,
     /// 对话正文字号。
@@ -45,6 +49,8 @@ pub enum SettingsEvent {
     EditModel(crate::settings::model_config::ModelEdit),
     /// 热键仅保存配置，系统注册由窗口外壳处理。
     HotkeyChanged(String),
+    /// 对调发送与换行。
+    SendKeyChanged(bool),
     /// 保存成功后发布浅 / 深主题。
     ThemeChanged(Theme),
     /// 保存成功后发布对话正文字号（px）。
@@ -62,11 +68,15 @@ pub struct SettingsView {
     active: bool,
     focus_pending: bool,
     scroll: ScrollHandle,
+    models_first: bool,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     add: FocusHandle,
     add_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     provider: gpui::Entity<AddProviderPanel>,
     model_list: gpui::Entity<ModelListView>,
+    send_key: gpui::Entity<SettingsSelect>,
+    send_key_saving: bool,
+    send_key_error: Option<String>,
     hotkey: gpui::Entity<super::hotkey::HotkeyRecorder>,
     theme: gpui::Entity<super::theme_control::ThemeControl>,
     font_size: gpui::Entity<super::font_size_control::FontSizeControl>,
@@ -87,9 +97,17 @@ impl Focusable for SettingsView {
 
 impl SettingsView {
     /// 构建设置覆盖层。
-    pub fn new(config: AppConfig, engine: Arc<ChatEngine>, cx: &mut Context<Self>) -> Self {
-        let provider = cx.new(|cx| AddProviderPanel::new(engine, cx));
+    pub fn new(config: AppConfig, cx: &mut Context<Self>) -> Self {
+        let provider = cx.new(AddProviderPanel::new);
         let model_list = cx.new(|cx| ModelListView::new(config.clone(), cx));
+        let send_key = cx.new(|cx| {
+            SettingsSelect::new(
+                "send-key",
+                SEND_KEYS,
+                usize::from(config.send_with_modifier),
+                cx,
+            )
+        });
         let hotkey = cx.new(|cx| super::hotkey::HotkeyRecorder::new(config.hotkey.clone(), cx));
         let theme = cx.new(|cx| super::theme_control::ThemeControl::new(config.theme.clone(), cx));
         let font_size =
@@ -114,7 +132,9 @@ impl SettingsView {
             cx.subscribe(
                 &model_list,
                 |this, _, event: &crate::settings::model_config::ModelEdit, cx| {
-                    if this.active && !this.provider_motion.interactive() {
+                    if matches!(event, super::model_config::ModelEdit::SyncCatalog(_))
+                        || (this.active && !this.provider_motion.interactive())
+                    {
                         cx.emit(SettingsEvent::EditModel(event.clone()));
                     }
                 },
@@ -143,6 +163,13 @@ impl SettingsView {
                     }
                 },
             ),
+            cx.subscribe(&send_key, |this, select, _: &SettingsSelectChanged, cx| {
+                if this.active && !this.provider_motion.interactive() && !this.send_key_saving {
+                    cx.emit(SettingsEvent::SendKeyChanged(
+                        select.read(cx).selected_index() == 1,
+                    ));
+                }
+            }),
             cx.subscribe(
                 &web_search,
                 |this, _, event: &super::web_search_control::WebSearchBackendChanged, cx| {
@@ -161,6 +188,7 @@ impl SettingsView {
             back: cx.focus_handle(),
             active: false,
             focus_pending: false,
+            models_first: false,
             scroll: ScrollHandle::new(),
             bounds: Rc::new(Cell::new(None)),
             add: cx.focus_handle(),
@@ -168,6 +196,9 @@ impl SettingsView {
             provider,
             model_list,
             hotkey,
+            send_key,
+            send_key_saving: false,
+            send_key_error: None,
             theme,
             font_size,
             web_search,
@@ -192,10 +223,25 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// 只同步选择器修改的字段。只有当前模型变化才会改变设置行的默认标记。
+    pub(crate) fn sync_menu_preferences(&mut self, config: &AppConfig, cx: &mut Context<Self>) {
+        self.config
+            .selected_model_id
+            .clone_from(&config.selected_model_id);
+        self.config
+            .favorite_model_ids
+            .clone_from(&config.favorite_model_ids);
+        self.model_list
+            .update(cx, |models, cx| models.sync_menu_preferences(config, cx));
+    }
+
     /// 打开时将焦点移到返回按钮；关闭立即释放事件，退出动画仅绘制。
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
         self.focus_pending = active;
+        if active {
+            self.models_first = false;
+        }
         if !active {
             self.close_provider(cx);
         }
@@ -235,6 +281,7 @@ impl SettingsView {
             return;
         }
         self.provider.update(cx, |panel, cx| {
+            panel.set_configured(&self.config.providers);
             panel.reset(cx);
             panel.set_active(true, cx);
         });
@@ -266,10 +313,22 @@ impl SettingsView {
         self.active
     }
 
+    /// 将服务商管理移到首屏。
+    pub(crate) fn focus_models(&mut self, cx: &mut Context<Self>) {
+        self.models_first = true;
+        self.model_list
+            .update(cx, |list, cx| list.show_only_provider(cx));
+        self.focus_pending = true;
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
     /// 把 Tab 导航选中的模型控件或添加入口滚入设置内容视口。
     pub(super) fn scroll_to_model_control(&self, id: &str, cx: &App) {
         let target = if id == "add" {
             self.add_bounds.get()
+        } else if id == "send-key" {
+            self.send_key.read(cx).painted_bounds_for_test()
         } else if id == "hotkey" {
             self.hotkey.read(cx).button_bounds_for_test()
         } else if id.starts_with("theme-") {

@@ -23,7 +23,7 @@
 
 use crate::chat::drag::{self, DragSource};
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
@@ -31,7 +31,6 @@ use gpui::{
     UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -118,10 +117,7 @@ pub fn bind_keys(cx: &mut App) {
     let k = |keys: String| keys;
     cx.bind_keys([
         KeyBinding::new("enter", Submit, ctx),
-        // v1 只把 Cmd / Ctrl + Enter 当换行，Shift+Enter 同样发送（`InputDock.tsx` handleKeyDown）
-        KeyBinding::new("shift-enter", Submit, ctx),
-        KeyBinding::new(&k(format!("{cmd}-enter")), Newline, ctx),
-        KeyBinding::new("ctrl-enter", Newline, ctx),
+        KeyBinding::new(MODIFIED_ENTER.0, Newline, ctx),
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("shift-backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
@@ -188,16 +184,43 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+// 绑定与设置页使用同一组平台定义。
+const MODIFIED_ENTER: (&str, &str) = if cfg!(target_os = "macos") {
+    ("cmd-enter", "⌘ Enter")
+} else {
+    ("alt-enter", "Alt + Enter")
+};
+pub(crate) const SEND_KEYS: [&str; 2] = ["Enter", MODIFIED_ENTER.1];
+
 /// Enter 键的语义
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EnterMode {
-    /// Enter / Shift+Enter 发出 [`TextAreaEvent::Submit`]，Cmd / Ctrl+Enter 换行（对话输入区，v1 `InputDock`）
+    /// Enter 发送，组合键换行。
     #[default]
     Chat,
-    /// Enter 换行，Cmd / Ctrl+Enter 发出 [`TextAreaEvent::Submit`]（多行回答框，v1 `tool-question-textarea`）
+    /// Enter 换行，组合键发送。
     NewlineOnEnter,
-    /// 单行：Enter 与 Cmd / Ctrl+Enter 都不做事（补充信息框，v1 `<input>`）
+    /// 单行输入框不处理回车。
     SingleLine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnterAction {
+    Submit,
+    Newline,
+    Ignore,
+}
+
+impl EnterMode {
+    fn action(self, modified: bool, composing: bool) -> EnterAction {
+        if composing || self == Self::SingleLine {
+            EnterAction::Ignore
+        } else if modified == (self == Self::NewlineOnEnter) {
+            EnterAction::Submit
+        } else {
+            EnterAction::Newline
+        }
+    }
 }
 
 /// 输入框发出的事件
@@ -210,7 +233,7 @@ pub enum TextAreaEvent {
 }
 
 /// 外观参数（由使用方按令牌设定）
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextAreaStyle {
     /// 字号
     pub font_size: Pixels,
@@ -241,7 +264,6 @@ const UNDO_COALESCE: Duration = Duration::from_millis(800);
 /// 光标闪烁周期的一半
 const CARET_BLINK: Duration = Duration::from_millis(530);
 
-#[derive(Clone)]
 struct LaidLine {
     /// 逻辑行在内容中的起始字节
     start: usize,
@@ -250,9 +272,7 @@ struct LaidLine {
     /// 绘制文本中的起始偏移与长度；密码遮罩时与原文不同。
     display_start: usize,
     display_len: usize,
-    // `WrappedLine` itself is not Clone in the locked GPUI revision. Share its
-    // immutable shaped layout so a send snapshot can retain the frame's lines.
-    line: Rc<WrappedLine>,
+    line: WrappedLine,
     /// 相对内容顶部的 y
     top: Pixels,
     height: Pixels,
@@ -267,41 +287,6 @@ struct Layout {
     placeholder: bool,
     /// 密码绘制文本与原文的 UTF-8 偏移映射。
     mask_map: Option<MaskMap>,
-}
-
-/// Immutable, already-shaped view of the text visible in a TextArea frame.
-/// The shared wrapped lines keep their original shaping and wrapping without
-/// reshaping the submitted draft during its send animation.
-#[cfg_attr(test, derive(Default))]
-pub(crate) struct TextSnapshot {
-    pub(crate) visible_text: Bounds<Pixels>,
-    bounds: Bounds<Pixels>,
-    scroll: Point<Pixels>,
-    line_height: Pixels,
-    lines: Vec<LaidLine>,
-}
-
-impl TextSnapshot {
-    /// Paint the captured visible lines translated by `offset`.
-    /// The caller owns opacity and any additional animation mask.
-    pub(crate) fn paint(&self, offset: Point<Pixels>, window: &mut Window, cx: &mut App) {
-        let bounds = Bounds::new(self.bounds.origin + offset, self.bounds.size);
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for line in &self.lines {
-                let origin = self.bounds.origin
-                    + offset
-                    + point(-self.scroll.x, line.top - self.scroll.y);
-                let _ = line.line.paint(
-                    origin,
-                    self.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-        });
-    }
 }
 
 /// 密码绘制文本与原文的字节边界映射。
@@ -482,11 +467,22 @@ impl TextArea {
         }
     }
 
+    pub(crate) fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     /// 设置 Enter 键语义（默认 [`EnterMode::Chat`]）
     pub fn set_enter_mode(&mut self, mode: EnterMode) {
         self.enter_mode = mode;
         self.scroll_x = px(0.);
         self.revealed = None;
+    }
+
+    /// 输入框与发送按钮共用当前键位设置。
+    pub(crate) fn send_hint(&self) -> String {
+        let send = usize::from(self.enter_mode == EnterMode::NewlineOnEnter);
+        format!("{} 发送 · {} 换行", SEND_KEYS[send], SEND_KEYS[1 - send])
     }
 
     /// 当前内容
@@ -497,34 +493,6 @@ impl TextArea {
     /// 上一帧绘制的文字区域（自检用；尚未绘制时为 `None`）
     pub fn painted_bounds_for_test(&self) -> Option<Bounds<Pixels>> {
         self.layout.as_ref().map(|l| l.bounds)
-    }
-
-    /// Capture the current non-placeholder layout, retaining only shaped lines
-    /// that intersect the TextArea's visible viewport.
-    pub(crate) fn send_snapshot(&self) -> Option<TextSnapshot> {
-        let layout = self.layout.as_ref().filter(|layout| !layout.placeholder)?;
-        let scroll = point(self.scroll_x, self.scroll_y);
-        let visible_bottom = scroll.y + layout.bounds.size.height;
-        let lines: Vec<_> = layout
-            .lines
-            .iter()
-            .filter(|line| line.top + line.height > scroll.y && line.top < visible_bottom)
-            .cloned()
-            .collect();
-        let origin = layout.bounds.origin - scroll;
-        let width = lines.iter().map(|line| line.line.width()).max()?;
-        let last = lines.last()?;
-        let visible_text = Bounds::from_corners(
-            origin + point(px(0.), lines.first()?.top),
-            origin + point(width, last.top + last.height),
-        ).intersect(&layout.bounds);
-        (visible_text.size.width > px(0.) && visible_text.size.height > px(0.)).then_some(TextSnapshot {
-            visible_text,
-            bounds: layout.bounds,
-            scroll,
-            line_height: layout.line_height,
-            lines,
-        })
     }
 
     /// 是否正在组字
@@ -549,6 +517,9 @@ impl TextArea {
 
     /// 更新外观（主题切换时）
     pub fn set_style(&mut self, style: TextAreaStyle, cx: &mut Context<Self>) {
+        if self.style == style {
+            return;
+        }
         self.style = style;
         cx.notify();
     }
@@ -767,30 +738,16 @@ impl TextArea {
     // ── 动作 ──
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_composing() {
-            return;
-        }
-        match self.enter_mode {
-            EnterMode::Chat => cx.emit(TextAreaEvent::Submit),
-            EnterMode::NewlineOnEnter => {
-                let range = self.selected_range.clone();
-                self.edit(range, "\n", false, cx);
-            }
-            EnterMode::SingleLine => {}
-        }
+        self.handle_enter(false, cx);
     }
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
-        match self.enter_mode {
-            EnterMode::Chat => {
-                let range = self.selected_range.clone();
-                self.edit(range, "\n", false, cx);
-            }
-            EnterMode::NewlineOnEnter => {
-                if !self.is_composing() {
-                    cx.emit(TextAreaEvent::Submit);
-                }
-            }
-            EnterMode::SingleLine => {}
+        self.handle_enter(true, cx);
+    }
+    fn handle_enter(&mut self, modified: bool, cx: &mut Context<Self>) {
+        match self.enter_mode.action(modified, self.is_composing()) {
+            EnterAction::Submit => cx.emit(TextAreaEvent::Submit),
+            EnterAction::Newline => self.edit(self.selected_range.clone(), "\n", false, cx),
+            EnterAction::Ignore => {}
         }
     }
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -1288,7 +1245,7 @@ fn shape(
             len,
             display_start,
             display_len,
-            line: Rc::new(line),
+            line,
             top,
             height,
         });
@@ -1603,5 +1560,21 @@ mod tests {
         assert_eq!(display, "•\n•");
         assert_eq!(map.source_offset("密".len()), "•".len());
         assert_eq!(map.display_offset("•".len()), "密".len());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn enter_bindings_swap_and_leave_composition_alone() {
+    use EnterAction::{Ignore, Newline, Submit};
+    for (mode, enter, modified_enter) in [
+        (EnterMode::Chat, Submit, Newline),
+        (EnterMode::NewlineOnEnter, Newline, Submit),
+        (EnterMode::SingleLine, Ignore, Ignore),
+    ] {
+        assert_eq!(mode.action(false, false), enter);
+        assert_eq!(mode.action(true, false), modified_enter);
+        assert_eq!(mode.action(false, true), Ignore);
+        assert_eq!(mode.action(true, true), Ignore);
     }
 }

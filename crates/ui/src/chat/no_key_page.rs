@@ -4,7 +4,7 @@
 //! |----|------|
 //! | 整块可点击面板（`role=button`、`tabIndex=0`）：最小高 60、内边距 space-3 / space-4、间距 space-3、`--bg-surface`、圆角 xl | 同，发出 [`NoKeyPageEvent::OpenSettings`] |
 //! | `.brand-mark`：32×32、圆角 md、`--primary-tint-soft` 底、品牌色 `KeyRound` 14 | 同 |
-//! | 「请先设置 API Key」14px / 500 / `--state-error` / `flex: 1`；「设置」14px / 600；`ChevronRight` 16 | 同 |
+//! | 「认证失败，请检查 API Key」14px / 500 / `--state-error` / `flex: 1`；「设置」14px / 600；`ChevronRight` 16 | 同 |
 //! | Enter / 空格触发（`preventDefault`） | 聚焦时按键触发 |
 //! | 面板描边 `--glass-outline` | 改用 `--border-default`（`--glass-outline` 已按用户决定不迁移，见 `tokens.rs` 的 `EXCLUDED`） |
 //! | 窗口拖拽（`useDragHandle`，面板 `data-no-window-drag`）、紧凑窗口尺寸 | 面板外空白可拖，面板自身保留点击；尺寸由 shell 控制 |
@@ -14,10 +14,10 @@ use crate::icons::{IconName, icon};
 use crate::theme_system::{BuddyTheme, tokens::metrics as m};
 use gpui::{Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, Window, div, prelude::*, px};
 
-/// 提示文案（v1 原文）
-pub const MESSAGE: &str = "请先设置 API Key";
-/// 入口文案（v1 原文）
-pub const ACTION: &str = "设置";
+/// 模型服务拒绝了本次认证。
+pub const MESSAGE: &str = "认证失败，请检查 API Key";
+/// 认证失败时的设置入口。
+pub const ACTION: &str = "检查设置";
 /// 面板最小高度（v1 `minHeight: 60`）
 const MIN_HEIGHT: f32 = 60.0;
 
@@ -107,8 +107,8 @@ impl Render for NoKeyPage {
                         .child(icon(IconName::KeyRound, px(14.0))),
                 )
                 .child(div().flex_1().text_color(c.state_error).text_size(px(m::FONT_SIZE_MD)).font_weight(FontWeight(500.0)).child(MESSAGE))
-                .child(div().flex_none().text_color(c.state_error).text_size(px(m::FONT_SIZE_MD)).font_weight(FontWeight(600.0)).child(ACTION))
-                .child(div().text_color(c.state_error).child(icon(IconName::ChevronRight, px(16.0)))),
+                .child(div().flex_none().text_color(c.buddy_primary).text_size(px(m::FONT_SIZE_MD)).font_weight(FontWeight(600.0)).child(ACTION))
+                .child(div().text_color(c.buddy_primary).child(icon(IconName::ChevronRight, px(16.0)))),
         )
     }
 }

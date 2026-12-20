@@ -12,6 +12,9 @@ impl SettingsView {
     }
 
     pub(super) fn sync_preferences(&self, cx: &mut Context<Self>) {
+        self.send_key.update(cx, |control, cx| {
+            control.reset_options(SEND_KEYS, usize::from(self.config.send_with_modifier), cx)
+        });
         self.hotkey.update(cx, |control, cx| {
             control.set_current_hotkey(self.config.hotkey.clone(), cx)
         });
@@ -28,6 +31,9 @@ impl SettingsView {
 
     pub(super) fn sync_preference_active(&self, cx: &mut Context<Self>) {
         let active = self.active && !self.provider_motion.interactive();
+        self.send_key.update(cx, |control, cx| {
+            control.set_active(active && !self.send_key_saving, cx)
+        });
         self.hotkey
             .update(cx, |control, cx| control.set_active(active, cx));
         self.theme
@@ -41,12 +47,20 @@ impl SettingsView {
     }
 
     pub(crate) fn set_preference_saving(
-        &self,
+        &mut self,
         kind: PreferenceKind,
         saving: bool,
         cx: &mut Context<Self>,
     ) {
         match kind {
+            PreferenceKind::SendKey => {
+                self.send_key_saving = saving;
+                self.send_key_error = None;
+                let active = self.active && !self.provider_motion.interactive() && !saving;
+                self.send_key
+                    .update(cx, |control, cx| control.set_active(active, cx));
+                cx.notify();
+            }
             PreferenceKind::Hotkey => self
                 .hotkey
                 .update(cx, |control, cx| control.set_saving(saving, cx)),
@@ -63,12 +77,23 @@ impl SettingsView {
     }
 
     pub(crate) fn preference_failed(
-        &self,
+        &mut self,
         kind: PreferenceKind,
         error: String,
         cx: &mut Context<Self>,
     ) {
         match kind {
+            PreferenceKind::SendKey => {
+                self.set_preference_saving(kind, false, cx);
+                self.send_key.update(cx, |control, cx| {
+                    control.reset_options(
+                        SEND_KEYS,
+                        usize::from(self.config.send_with_modifier),
+                        cx,
+                    )
+                });
+                self.send_key_error = Some(format!("保存发送快捷键失败：{error}"));
+            }
             PreferenceKind::Hotkey => self.hotkey.update(cx, |control, cx| {
                 control.save_failed(format!("保存快捷键失败：{error}"), cx)
             }),

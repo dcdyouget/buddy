@@ -1,9 +1,9 @@
-use super::model_config::{apply_model_edit, ModelEdit};
+use super::model_config::{ModelEdit, apply_model_edit};
 use super::provider_form::ProviderSubmission;
 use super::provider_merge::merge_provider;
 use buddy_engine::models::mcp::McpServerConfig;
 use buddy_engine::models::{AppConfig, ModelInfo, ProviderConfig, Theme};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn mcp_fixture_value() -> Value {
     json!([
@@ -59,16 +59,13 @@ fn model(provider_id: &str, id: &str) -> ModelInfo {
     }
 }
 
-fn provider(id: &str, enabled_model_ids: &[&str]) -> ProviderConfig {
+fn provider(id: &str) -> ProviderConfig {
     ProviderConfig {
         id: id.to_string(),
         name: format!("服务 {id}"),
         base_url: format!("https://{id}.example"),
         api_key: format!("{id}-secret"),
-        enabled_model_ids: enabled_model_ids
-            .iter()
-            .map(|id| (*id).to_string())
-            .collect(),
+        catalog_synced: true,
         provider_type: "openai_compatible".to_string(),
         compat: None,
     }
@@ -79,8 +76,10 @@ fn config_with_mcp() -> AppConfig {
         font_size: 14,
         theme: Theme::Dark,
         hotkey: "CmdOrCtrl+J".to_string(),
-        providers: vec![provider("openai", &["openai::alpha"])],
+        send_with_modifier: false,
+        providers: vec![provider("openai")],
         models: vec![model("openai", "openai::alpha")],
+        favorite_model_ids: Default::default(),
         selected_model_id: "openai::alpha".to_string(),
         auto_start: true,
         websearch_backend: Default::default(),
@@ -102,7 +101,6 @@ fn model_edits_preserve_every_populated_mcp_field() {
     let expected = serde_json::to_value(&config.mcp_servers).unwrap();
     let edits = [
         ModelEdit::SetDefault("openai::alpha".to_string()),
-        ModelEdit::ToggleEnabled("openai::alpha".to_string()),
         ModelEdit::SetContext("openai::alpha".to_string(), 256_000),
         ModelEdit::SetVision("openai::alpha".to_string(), true),
         ModelEdit::SetImageGeneration("openai::alpha".to_string(), true),
@@ -119,7 +117,7 @@ fn merging_provider_preserves_populated_mcp_and_unrelated_root_settings() {
     let config = config_with_mcp();
     let expected_mcp = serde_json::to_value(&config.mcp_servers).unwrap();
     let submission = ProviderSubmission {
-        provider: provider("anthropic", &[]),
+        provider: provider("anthropic"),
         models: vec![model("ignored-provider", "claude-3-7-sonnet")],
     };
 
@@ -137,19 +135,23 @@ fn merging_provider_preserves_populated_mcp_and_unrelated_root_settings() {
 
 #[test]
 fn malformed_mcp_fixture_is_rejected_without_relaxing_required_fields() {
-    assert!(serde_json::from_value::<Vec<McpServerConfig>>(json!([
-        {
-            "id": "missing-transport",
-            "name": "坏配置"
-        }
-    ]))
-    .is_err());
-    assert!(serde_json::from_value::<Vec<McpServerConfig>>(json!([
-        {
-            "id": "unknown-transport",
-            "name": "坏配置",
-            "transport": "websocket"
-        }
-    ]))
-    .is_err());
+    assert!(
+        serde_json::from_value::<Vec<McpServerConfig>>(json!([
+            {
+                "id": "missing-transport",
+                "name": "坏配置"
+            }
+        ]))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Vec<McpServerConfig>>(json!([
+            {
+                "id": "unknown-transport",
+                "name": "坏配置",
+                "transport": "websocket"
+            }
+        ]))
+        .is_err()
+    );
 }

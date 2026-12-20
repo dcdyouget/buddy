@@ -82,6 +82,10 @@ impl Conversation {
     /// 发送：追加用户消息并进入流式
     pub fn begin_send(&mut self, user: Message, model_id: &str, cx: &mut Context<Self>) {
         self.state.begin_send(user, model_id);
+        let now = self.now_ms();
+        if let Some(live) = &mut self.state.live {
+            live.batch_at = now;
+        }
         self.ensure_pump(cx);
         cx.notify();
     }

@@ -426,6 +426,20 @@ pub(crate) fn summarize_messages_for_log(messages: &[Message]) -> String {
     )
 }
 
+/// 添加服务商和刷新目录均只显示接口的实际响应，避免内置列表掩盖认证失败。
+pub async fn fetch_live_models(
+    url: &str,
+    key: &str,
+    protocol: &str,
+) -> Result<Vec<ModelInfo>, String> {
+    match ProviderType::from_str(protocol) {
+        ProviderType::Anthropic => anthropic::AnthropicProvider::list_models(url, key, false).await,
+        ProviderType::OpenAICompatible => {
+            openai_compatible::OpenAICompatibleProvider.fetch_models(url, key).await
+        }
+    }
+}
+
 /// 根据 ProviderType 创建对应的 Provider 实例
 ///
 /// 工厂函数（Factory Method 模式）

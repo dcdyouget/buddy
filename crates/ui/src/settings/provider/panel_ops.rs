@@ -1,149 +1,62 @@
-//! AddProviderPanel 的网络请求和动态子控件。
-
+//! 提交连接并自动获取该服务商的全部模型。
 use super::panel::{AddProviderPanel, ProviderEvent};
-use crate::theme_system::tokens::metrics as m;
-use crate::{
-    chat_bridge::spawn_engine,
-    settings::model_config::{context_options, format_context},
-    settings::select::{SettingsSelect, SettingsSelectChanged},
-};
-use gpui::{AppContext, Context, px};
+use crate::chat_bridge::spawn_engine;
+use gpui::Context;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl AddProviderPanel {
-    /// 发起 fetch_models；只在 engine future 中进行网络访问。
-    pub fn begin_fetch(&mut self, cx: &mut Context<Self>) {
-        if !self.active || self.saving {
+    pub(super) fn using_manual_id(&self, cx: &gpui::App) -> bool {
+        self.form.error.is_some() && !self.manual_id.read(cx).text(cx).trim().is_empty()
+    }
+
+    /// 唯一提交入口。网络成功直接进入写盘队列，不再呈现中间选择步骤。
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        if !self.active || self.saving || !self.form.ready() {
+            return;
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let custom_id = format!("custom-{stamp}");
+        if self.using_manual_id(cx) {
+            let id = self.manual_id.read(cx).text(cx);
+            if let Some(submission) = self.form.manual_submission(&id, custom_id) {
+                cx.emit(ProviderEvent::Submit(submission));
+            }
             return;
         }
         let Some(request) = self.form.begin_fetch() else {
             return;
         };
-        let engine = self.engine.clone();
-        let task = spawn_engine(cx, async move {
-            engine
-                .fetch_models(request.url, request.key, Some(request.protocol))
-                .await
+        let work = spawn_engine(cx, async move {
+            buddy_engine::providers::fetch_live_models(
+                &request.url,
+                &request.key,
+                &request.protocol,
+            )
+            .await
         });
-        let entity = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let result = task.await;
-            let _ = entity.update(cx, |this, cx| {
-                this.form.receive_fetch(request.revision, result);
-                this.sync_children(cx);
+        cx.spawn(async move |panel, cx| {
+            let result = work
+                .await
+                .map_err(|reason| crate::settings::model_list::request_error(&reason).to_owned());
+            let _ = panel.update(cx, |this, cx| {
+                if !this.active || this.form.revision != request.revision {
+                    return;
+                }
+                if let Some(submission) =
+                    this.form.receive_fetch(request.revision, result, custom_id)
+                {
+                    cx.emit(ProviderEvent::Submit(submission));
+                } else {
+                    this.focus_nav.scroll.scroll_to_bottom();
+                }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
-    }
-
-    /// 发起 test_latency。
-    pub fn begin_latency(&mut self, cx: &mut Context<Self>) {
-        if !self.active || self.saving {
-            return;
-        }
-        let Some((request, model_id)) = self.form.begin_latency() else {
-            return;
-        };
-        let engine = self.engine.clone();
-        let model_for_call = model_id.clone();
-        let task = spawn_engine(cx, async move {
-            engine
-                .test_latency(
-                    request.url,
-                    request.key,
-                    model_for_call,
-                    Some(request.protocol),
-                )
-                .await
-        });
-        let entity = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let result = task.await;
-            let _ = entity.update(cx, |this, cx| {
-                this.form
-                    .receive_latency(request.revision, &model_id, result);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// 提交当前 draft；保存成功与否由 Router 决定。
-    pub fn submit(&mut self, cx: &mut Context<Self>) {
-        if !self.active || self.saving {
-            return;
-        }
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0);
-        if let Some(submission) = self.form.submission(format!("custom-{stamp}")) {
-            cx.emit(ProviderEvent::Submit(submission));
-        }
-    }
-
-    pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) {
-        self.sync_compat_selects(cx);
-        self.model_context.clear();
-        self.subscriptions.truncate(self.model_subscription_start);
-        let ids: Vec<String> = self
-            .form
-            .models
-            .iter()
-            .map(|model| model.id.clone())
-            .collect();
-        self.focus_nav.sync_models(ids.clone(), cx);
-        let enabled = self.active && !self.saving;
-        for id in ids {
-            if self.model_context.iter().any(|(known, _)| known == &id) {
-                continue;
-            }
-            let Some(model) = self
-                .form
-                .models
-                .iter()
-                .find(|model| model.id == id)
-                .cloned()
-            else {
-                continue;
-            };
-            let options = context_options(model.context_window);
-            let select = cx.new(|cx| {
-                SettingsSelect::new(
-                    format!("context-{id}"),
-                    options.iter().map(|value| format_context(*value)),
-                    options
-                        .iter()
-                        .position(|value| *value == model.context_window)
-                        .unwrap_or(0),
-                    cx,
-                )
-            });
-            select.update(cx, |select, cx| {
-                select.set_active(enabled, cx);
-                select.set_width(px(m::SPACE_8 * 2.0), cx);
-            });
-            let model_id = id.clone();
-            self.subscriptions.push(cx.subscribe(
-                &select,
-                move |this, _, _: &SettingsSelectChanged, cx| {
-                    let value = this
-                        .model_context
-                        .iter()
-                        .find(|(known, _)| known == &model_id)
-                        .map(|(_, select)| select.read(cx).selected_index())
-                        .and_then(|index| options.get(index).copied());
-                    if let Some(value) = value {
-                        this.form.set_context_window(&model_id, value);
-                    }
-                    cx.notify();
-                },
-            ));
-            self.model_context.push((id, select));
-        }
     }
 
     pub(super) fn sync_compat_selects(&mut self, cx: &mut Context<Self>) {
@@ -159,17 +72,5 @@ impl AddProviderPanel {
             .update(cx, |select, cx| select.set_selected(thinking_index, cx));
         self.max_tokens_select
             .update(cx, |select, cx| select.set_selected(max_index, cx));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn context_options_keep_exact_nonpreset_value() {
-        let options = context_options(32_768);
-        assert_eq!(options, vec![32_768, 128_000, 256_000, 512_000, 1_000_000]);
-        assert_eq!(format_context(options[0]), "33K");
-        assert_eq!(format_context(options[4]), "1.0M");
     }
 }

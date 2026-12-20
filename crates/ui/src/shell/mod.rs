@@ -14,7 +14,6 @@ pub mod positioning;
 mod positioning_controller;
 pub mod positioning_native;
 pub mod runtime;
-pub mod selection;
 pub mod selfcheck;
 pub mod services;
 pub mod sizing;
@@ -44,7 +43,7 @@ pub struct AppShell {
     visibility_generation: u64,
     _page_subscription: Subscription,
     positions: positioning::PositionMemory,
-    pending_position_save: Option<Task<()>>,
+    pending_position_save: Option<(std::time::Instant, Task<()>)>,
     #[cfg(target_os = "windows")]
     pending_deactivation_hide: Option<Task<()>>,
     #[cfg(target_os = "macos")]

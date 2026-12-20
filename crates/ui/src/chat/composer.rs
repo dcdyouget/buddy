@@ -2,12 +2,12 @@
 //!
 //! | v1 | 本模块 |
 //! |----|------|
-//! | Enter 发送；**Cmd / Ctrl + Enter 换行**；组字中 Enter 不发送 | [`TextArea`] 的 `Submit` / `Newline`（注意：v1 中 Shift+Enter 也是发送） |
+//! | Enter 与 Command / Alt + Enter 的功能可在设置中互换 | [`TextArea`] 的 `Submit` / `Newline` |
 //! | 输入框自动撑高，最高 120px 后滚动；行高 20px（`--space-5`）；最小高 32px | `TextAreaStyle` |
 //! | 有文字时右侧显示清除按钮（20px 圆，`--bg-sunken`，X 12px） | [`Composer`] |
 //! | 可发送：有文字，或（模型支持图片且有图片）；图片不被支持时不可发送 | [`can_send`] |
-//! | 流式中：「模型名 · 生成中...」+ 红色停止按钮 | 同 |
-//! | 容器：圆角 lg、上亮下透渐变叠 `--composer-surface`、双层描边 + `--shadow-composer` | 同（外描边改用 `--border-default`） |
+//! | 流式中保留下一条草稿，发送键原位变为停止键 | [`Composer`] |
+//! | 容器：圆角 lg、`--composer-surface`、双层描边 + `--shadow-composer` | 同（外描边改用 `--border-default`） |
 //!
 //! | 空态页的独立气泡（`hideBorder` → `.is-standalone`）：无外边距、圆角 xl、`--window-outline` 描边 +
 //! 内侧 `--window-inner-highlight` + `--shadow-floating-md`；输入框聚焦也不加底色；不自动撑高（`disableAutoResize`）；
@@ -23,7 +23,7 @@ use crate::theme_system::{BuddyTheme, Theme, box_shadows, tokens::metrics as m};
 use buddy_engine::chat::ChatEngine;
 use gpui::{
     App, Bounds, BoxShadow, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, Hsla, ImageSource, KeyDownEvent, Render, SharedString, Subscription, Task, Window, div, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, Pixels,
+    point, prelude::*, px, Pixels,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,7 +35,7 @@ pub const PLACEHOLDER: &str = "问点什么…";
 pub const MAX_TEXT_HEIGHT: f32 = 120.0;
 
 /// v1 `@media (max-height: 180px)` 的阈值：不高于它即为紧凑窗口
-const COMPACT_MAX_HEIGHT: f32 = 180.0;
+pub(super) const COMPACT_MAX_HEIGHT: f32 = 180.0;
 
 /// v1 `canSend`
 pub fn can_send(text: &str, image_count: usize, supports_vision: bool, saving_images: bool) -> bool {
@@ -53,9 +53,11 @@ pub enum ComposerEvent {
     Stop,
     /// 打开设置
     OpenSettings,
+    /// 还没有可用模型，保留草稿并开始设置。
+    ConnectModel,
     /// 打开模型选择
     PickModel,
-    /// 打开历史搜索（仅对话页可用）。
+    /// 打开历史搜索（紧凑页也可用快捷键进入）。
     SearchHistory,
 }
 
@@ -66,6 +68,9 @@ pub struct Composer {
     text: Entity<TextArea>,
     /// 是否在流式中（由会话决定）
     streaming: bool,
+    model_name: Option<SharedString>,
+    has_models: bool,
+    more_selection: usize,
     /// 流式中显示的模型名
     streaming_model: Option<SharedString>,
     /// 当前模型是否支持图片
@@ -139,7 +144,13 @@ impl Composer {
         let subscriptions = vec![
             cx.subscribe(&text, |this: &mut Self, _, event: &TextAreaEvent, cx| match event {
                 TextAreaEvent::Submit => this.send(cx),
-                TextAreaEvent::Changed => cx.notify(),
+                TextAreaEvent::Changed => {
+                    // 下一问立即接管输入框，已发出的气泡独立完成入场。
+                    if !this.text.read(cx).text().is_empty() {
+                        this.send_motion = None;
+                    }
+                    cx.notify();
+                }
             }),
             cx.on_focus_in(&text.focus_handle(cx), window, |this: &mut Self, _, cx| {
                 this.focused = true;
@@ -150,10 +161,38 @@ impl Composer {
                 cx.notify();
             }),
         ];
-        Self { send_motion: None, streaming_body_height: Rc::new(Cell::new(px(m::SPACE_8))), text, streaming: false, streaming_model: None, supports_vision: false, max_image_bytes: buddy_engine::models::DEFAULT_IMAGE_BYTES, images: Vec::new(), saving_images: false, attachment_error: None, engine, save_tasks: Vec::new(), focused: false, hovered: false, standalone: false, history_search, enabled: true, more_open: false, more_focus: cx.focus_handle().tab_stop(true), more_bounds: Rc::default(), model_button: Rc::default(), bounds: Rc::default(), _subscriptions: subscriptions, drag_source: drag::default_drag_source() }
+        Self {
+            send_motion: None,
+            streaming_body_height: Rc::new(Cell::new(px(m::SPACE_8))),
+            text,
+            streaming: false,
+            streaming_model: None,
+            model_name: None,
+            has_models: false,
+            more_selection: 0,
+            supports_vision: false,
+            max_image_bytes: buddy_engine::models::DEFAULT_IMAGE_BYTES,
+            images: Vec::new(),
+            saving_images: false,
+            attachment_error: None,
+            engine,
+            save_tasks: Vec::new(),
+            focused: false,
+            hovered: false,
+            standalone: false,
+            history_search,
+            enabled: true,
+            more_open: false,
+            more_focus: cx.focus_handle().tab_stop(true),
+            more_bounds: Rc::default(),
+            model_button: Rc::default(),
+            bounds: Rc::default(),
+            _subscriptions: subscriptions,
+            drag_source: drag::default_drag_source(),
+        }
     }
 
-    /// 模型按钮在窗口中的边界（上一帧；流式中为 `None`）
+    /// 模型选择入口在窗口中的边界（上一帧；流式中为 `None`）
     pub fn model_button_bounds(&self) -> Option<Bounds<Pixels>> {
         self.model_button.get()
     }
@@ -161,6 +200,11 @@ impl Composer {
     /// Composer 整体边界（窗口坐标；供空态页排除输入区拖动）。
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds.get()
+    }
+
+    /// 只有展开页的输入框高度需要过渡，紧凑窗口由外壳负责展开。
+    pub(super) fn expanded_height(&self) -> Option<Pixels> {
+        self.bounds().filter(|_| !self.standalone).map(|b| b.size.height)
     }
 
     /// 输入框实体
@@ -178,22 +222,29 @@ impl Composer {
         self.text.update(cx, |t, cx| t.set_text(text, cx));
     }
 
-    /// 同步流式状态（流式中切换为「生成中」+ 停止按钮）
-    pub fn set_streaming(&mut self, streaming: bool, model: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
-        let ended = self.streaming && !streaming;
+    pub(super) fn setup_label(&self) -> Option<&'static str> {
+        if self.history_search || self.model_name.is_some() {
+            return None;
+        }
+        Some(if self.has_models { "选择模型" } else { "添加服务商" })
+    }
+
+    pub(super) fn set_model(&mut self, name: Option<SharedString>, has_models: bool, cx: &mut Context<Self>) {
+        self.has_models = has_models;
+        self.model_name = name;
+        cx.notify();
+    }
+
+    /// 保留输入焦点与新草稿。上一条结束时不会自动发送下一条。
+    pub fn set_streaming(&mut self, streaming: bool, model: Option<SharedString>, cx: &mut Context<Self>) {
         self.streaming = streaming;
         self.streaming_model = model;
-        // v1：流式结束后自动聚焦输入框
-        if ended {
-            // A fast answer or Stop must restore the real input immediately;
-            // the decoration must not keep a fresh draft hidden or oversized.
-            if let Some(motion) = &self.send_motion {
-                motion.cancel();
-            }
-            if self.enabled {
-                window.focus(&self.text.focus_handle(cx), cx);
-            }
+        if !streaming && let Some(motion) = &self.send_motion {
+            motion.cancel();
         }
+        self.text.update(cx, |t, cx| t.set_placeholder(
+            if streaming { "可以先写下一问…" } else { PLACEHOLDER }, cx
+        ));
         cx.notify();
     }
 
@@ -233,21 +284,28 @@ impl Composer {
 
     /// v1 `handleSend`：流式中或不可发送时忽略；发送后由上层清空草稿
     fn send(&mut self, cx: &mut Context<Self>) {
-        if !self.enabled || self.streaming || !self.can_send(cx) {
+        if !self.enabled || self.streaming {
             return;
         }
-        let text = self.draft(cx);
-        cx.emit(ComposerEvent::Send(text));
+        if self.setup_label().is_some() {
+            cx.emit(ComposerEvent::ConnectModel);
+            return;
+        }
+        if !self.can_send(cx) {
+            return;
+        }
+        cx.emit(ComposerEvent::Send(self.draft(cx)));
     }
 }
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let motion = self.send_motion.as_ref().filter(|motion| motion.active());
-        if motion.is_some() { window.request_animation_frame(); }
-        let status_opacity = motion.map_or(1.0, |motion| motion.status_opacity());
-        let dock_opacity = motion.map_or(1.0, |motion| motion.dock_opacity());
-        let held_height = motion.map(|motion| motion.composer_height(self.streaming_body_height.get() + px(m::SPACE_1 * 2.0 + 2.0)));
+        let dock_frame = self.send_motion.as_ref().and_then(|motion| {
+            motion.composer(self.streaming_body_height.get() + px(m::SPACE_1 * 2.0 + 2.0))
+        });
+        if dock_frame.is_some() { window.request_animation_frame(); }
+        let held_height = dock_frame.map(|frame| frame.height);
+        let status_opacity = dock_frame.map_or(1., |frame| frame.opacity);
         let theme = *cx.buddy_theme();
         let c = theme.colors;
         let standalone = self.standalone;
@@ -255,7 +313,7 @@ impl Render for Composer {
         let has_text = !self.text.read(cx).text().trim().is_empty();
         let can_send = self.can_send(cx);
         let active = self.focused || self.hovered;
-        let show_sheen = standalone && (active || self.streaming);
+        let show_sheen = standalone && self.focused && !self.streaming;
         let compact = window.viewport_size().height <= px(COMPACT_MAX_HEIGHT);
         let unsupported_images = !self.images.is_empty() && !self.supports_vision;
         let drag_source = self.drag_source.clone();
@@ -263,40 +321,20 @@ impl Render for Composer {
             text.set_window_drag_when_empty(standalone, drag_source.clone());
         });
 
-        // v1 `.input-dock`：外描边 + 内描边（inset 1px `--border-subtle`）+ `--shadow-composer`；
-        // 悬停 / 聚焦时 v1 的品牌色渐变描边加粗到 2px → 以品牌色内描边近似（目检项）
-        // 独立气泡：内描边换成 `--window-inner-highlight`，外投影换成 `--shadow-floating-md`
+        // 聚焦时只着色内描边，保持输入区域尺寸稳定。
         let rest_inset = if standalone { c.window_inner_highlight } else { c.border_subtle };
         let mut shadows = vec![BoxShadow {
-            color: if active { Hsla::from(c.buddy_primary).opacity(0.45) } else { rest_inset.into() },
+            color: if active { Hsla::from(c.buddy_primary).opacity(0.32) } else { rest_inset.into() },
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
-            spread_radius: px(if active { 2.0 } else { 1.0 }),
+            spread_radius: px(1.0),
             inset: true,
         }];
         shadows.extend(box_shadows(if standalone { theme.shadows.shadow_floating_md } else { theme.shadows.shadow_composer }));
 
-        for shadow in &mut shadows { shadow.color = shadow.color.opacity(dock_opacity); }
-
-        if self.streaming {
-            self.model_button.set(None);
-        }
-        let body = if self.streaming {
-            let label = format!("{} · 生成中...", self.streaming_model.clone().unwrap_or_else(|| "AI".into()));
-            div()
-                // The input is replaced during streaming. Preserve its focus ancestry so
-                // unhandled Esc still bubbles to AppShell without enabling text editing.
-                .track_focus(&self.text.focus_handle(cx))
-                .flex()
-                .items_center()
-                .gap(px(m::SPACE_1))
-                .w_full()
-                .child(div().flex_1().px(px(m::SPACE_3)).py(px(m::SPACE_2)).text_size(px(m::FONT_SIZE_BASE)).text_color(c.text_muted).opacity(status_opacity).child(label))
-                .child(
-                    icon_button("composer-stop", IconName::Square, 28.0, 14.0, IconButtonVariant::Danger, false, cx)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop))),
-                )
-        } else {
+        let model = self.streaming_model.clone().or_else(|| self.model_name.clone());
+        self.model_button.set(None);
+        let body = {
             let text_box = div()
                 .opacity(status_opacity)
                 .relative()
@@ -318,6 +356,7 @@ impl Render for Composer {
                         div().absolute().right(px(6.0)).top_0().bottom_0().flex().items_center().child(
                             div()
                                 .id("composer-clear")
+                                .tooltip(|_, cx| TextTooltip::view("清空输入", cx))
                                 .size(px(m::SPACE_5))
                                 .rounded(px(m::RADIUS_FULL))
                                 .flex()
@@ -346,43 +385,67 @@ impl Render for Composer {
                 .when(self.supports_vision, |d| {
                     d.child(
                         icon_button("composer-image", IconName::ImagePlus, 24.0, 14.0, IconButtonVariant::Default, self.saving_images || self.images.len() >= super::attachments::MAX_IMAGE_COUNT, cx)
+                            .tooltip(|_, cx| TextTooltip::view("添加图片", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx))),
                     )
                 })
-                .when(!self.history_search, |d| d.child(
-                    icon_button("composer-settings", IconName::Settings, 24.0, 13.0, IconButtonVariant::Default, false, cx)
+                .when(!self.history_search && standalone, |d| d.child(
+                    icon_button("composer-settings", IconName::Settings, 26.0, 15.0, IconButtonVariant::Default, false, cx)
+                        .tooltip(|_, cx| TextTooltip::view("设置", cx))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::OpenSettings))),
                 ))
-                .when(!self.history_search, |d| d.child({
-                    // v1 `.model-picker-trigger`：24px 圆，Bot 14px；悬停凹陷底。
-                    // 绝对定位的 canvas 记录按钮边界（须显式 top/left，见 Transcript::render_row）
+                .when_some(model, |d, name| {
                     let recorded = self.model_button.clone();
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
-                            icon_button("composer-model", IconName::Bot, m::SPACE_6, 14.0, IconButtonVariant::Default, false, cx)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::PickModel))),
-                        )
-                        .child(gpui::canvas(|_, _, _| {}, move |bounds, _, _, _| recorded.set(Some(bounds))).absolute().top_0().left_0().size_full())
-                }))
-                .child(
-                    icon_button(
-                        "composer-send",
-                        if self.history_search { IconName::Search } else { IconName::Send },
-                        28.0,
-                        14.0,
-                        if can_send { IconButtonVariant::Primary } else { IconButtonVariant::Default },
-                        !can_send,
-                        cx,
+                    let tooltip = if self.streaming || name.chars().count() > 16 {
+                        name.to_string()
+                    } else {
+                        "切换模型或管理服务商".to_owned()
+                    };
+                    let small = window.viewport_size().width < px(480.) || (compact && !self.images.is_empty());
+                    d.child(
+                        div().id("composer-model").relative().flex_none().flex().items_center()
+                            .h(px(m::SPACE_6 + m::SPACE_1)).px(px(m::SPACE_2)).gap(px(m::SPACE_1))
+                            .max_w(px(if small { 40. } else if compact { 148. } else { 160. }))
+                            .rounded(px(m::RADIUS_FULL)).text_size(px(m::FONT_SIZE_SM))
+                            .bg(c.bg_sunken).text_color(c.text_primary)
+                            .tooltip(move |_, cx| TextTooltip::view(tooltip.clone(), cx))
+                            .when(!self.streaming, |d| d.cursor_pointer()
+                                .hover(|s| s.bg(c.primary_tint_strong).text_color(c.buddy_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.enabled { cx.emit(ComposerEvent::PickModel); }
+                                }))
+                                .child(gpui::canvas(|_, _, _| {}, move |bounds, _, _, _| recorded.set(Some(bounds))).absolute().top_0().left_0().size_full()))
+                            .when(small, |d| d.child(icon(IconName::Bot, px(14.))))
+                            .when(!small, |d| d.child(div().min_w_0().truncate().child(name)))
+                            .when(!self.streaming && !small, |d| d.child(icon(IconName::ChevronDown, px(12.)))),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-                )
+                })
+                .when(!standalone && !self.history_search, |d| d.child(self.more_button(cx)))
+                .map(|d| {
+                    if self.streaming {
+                        d.child(icon_button("composer-stop", IconName::Square, 30., 13., IconButtonVariant::Primary, false, cx)
+                            .tooltip(|_, cx| TextTooltip::view("停止生成", cx))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop))))
+                    } else if let Some(label) = self.setup_label() {
+                        let recorded = self.model_button.clone();
+                        d.child(div().id("composer-connect").relative().flex_none().flex().items_center()
+                            .h(px(30.)).px(px(m::SPACE_3)).rounded(px(m::RADIUS_FULL))
+                            .bg(c.buddy_primary).text_color(c.text_on_primary).text_size(px(m::FONT_SIZE_SM))
+                            .cursor_pointer().hover(|s| s.bg(c.buddy_primary_600))
+                            .child(gpui::canvas(|_, _, _| {}, move |bounds, _, _, _| recorded.set(Some(bounds))).absolute().top_0().left_0().size_full())
+                            .child(label).on_click(cx.listener(|this, _, _, cx| this.send(cx))))
+                    } else {
+                        let hint = if self.history_search { "Enter 搜索".to_owned() } else { self.text.read(cx).send_hint() };
+                        d.child(icon_button("composer-send",
+                            if self.history_search { IconName::Search } else { IconName::ArrowUp },
+                            30., 16., IconButtonVariant::Primary, !can_send, cx)
+                            .when(!can_send, |d| d.bg(c.bg_sunken).text_color(c.text_muted).opacity(0.8))
+                            .tooltip(move |_, cx| TextTooltip::view(hint.clone(), cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))))
+                    }
+                })
         };
-
-        let body = body.when(!standalone && !self.history_search, |body| body.child(self.more_button(cx)));
-
-        let body = if self.streaming {
+        let body = if self.streaming && self.text.read(cx).text().is_empty() {
             let measured = self.streaming_body_height.clone();
             body.relative().child(gpui::canvas(|_, _, _| {}, move |bounds, _, _, _| measured.set(bounds.size.height)).absolute().top_0().left_0().size_full())
         } else { body };
@@ -457,15 +520,15 @@ impl Render for Composer {
         let dock = div()
             .id("input-dock")
             .relative()
-            .when(!standalone, |d| d.mx(px(m::SPACE_2)).mb(px(m::SPACE_2)).rounded(px(m::RADIUS_LG)).border_color(Hsla::from(c.border_default).opacity(dock_opacity)))
-            .when(standalone, |d| d.w_full().flex().flex_col().justify_center().rounded(px(m::RADIUS_XL)).border_color(Hsla::from(c.window_outline).opacity(dock_opacity)))
+            .when(!standalone, |d| d.mx(px(m::SPACE_2)).mb(px(m::SPACE_2)).rounded(px(m::RADIUS_LG)).border_color(c.border_default))
+            .when(standalone, |d| d.w_full().flex().flex_col().justify_center().rounded(px(m::RADIUS_XL)).border_color(c.window_outline))
             .when(standalone && compact, |d| d.h_full())
             .when_some(held_height, |d, height| d.min_h(height))
             .p(px(m::SPACE_1))
             // 内层渐变由外层圆角裁切（不另设 11px 圆角：圆角只用 4/8/12/16/9999 刻度）
             .overflow_hidden()
             .border_1()
-            .bg(Hsla::from(c.composer_surface).opacity(dock_opacity))
+            .bg(c.composer_surface)
             .shadow(shadows)
             .capture_action::<Paste>(cx.listener(|this, _, _, cx| {
                 if !this.history_search && this.enabled && this.paste_from_clipboard(cx) {
@@ -511,20 +574,17 @@ impl Render for Composer {
                     .right_0()
                     .w(px(m::SPACE_1)),
             ])
-            .child(
-                // v1 背景：`linear-gradient(180deg, --surface-highlight, transparent)` 叠在表面色上
-                div()
-                    .bg(linear_gradient(180., linear_color_stop(Hsla::from(c.surface_highlight).opacity(dock_opacity), 0.), linear_color_stop(Hsla::from(c.surface_highlight).opacity(0.), 1.)))
-                    .child(body),
-            )
+            .child(body)
             // 紧凑气泡高度固定，排在输入行下方的提示会被裁掉（选了超过 5 MB 的图片看起来「没反应」）；
             // 改为贴着气泡底边的一行提示。
             .when_some(self.attachment_error.clone().filter(|_| compact), |d, error| d.child(compact_notice_line(error, c)))
-            .when(show_sheen, |d| d.child(crate::motion_effects::surface_sheen(("composer-sheen", self.streaming as usize), c.buddy_primary, self.streaming)))
+            .when(show_sheen, |d| d.child(crate::motion_effects::surface_sheen("composer-sheen", c.buddy_primary, false)))
             // 仅记录外层实际边界，不插入 hitbox 或参与布局。
             .child(gpui::canvas(|_, _, _| {}, move |bounds, _, _, _| recorded_bounds.set(Some(bounds))).absolute().top_0().left_0().size_full());
         // 菜单绘制在输入框裁切层之外，沿用选择器的浮层和焦点约定。
         div().relative().flex_none().when(standalone && compact, |d| d.h_full())
+            // 输入框向下收起，消息区第一帧就取得最终高度，避免先上移再回落。
+            .when_some(dock_frame, |d, frame| d.mt(-frame.extra))
             .child(dock)
             .when(self.more_open && self.enabled && !standalone, |d| d.child(gpui::deferred(self.more_menu(cx)).with_priority(2)))
     }

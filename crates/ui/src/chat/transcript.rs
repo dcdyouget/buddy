@@ -24,6 +24,7 @@ use super::image_gen_state::{
 use super::message_actions;
 use super::message_row;
 use super::rows::{self, Row, RowKind};
+use super::send_motion::SendFrame;
 use super::session::Conversation;
 use super::think_block;
 use super::tool_card;
@@ -126,6 +127,8 @@ pub struct Transcript {
     painted_rows: Rc<RefCell<HashMap<String, gpui::Bounds<Pixels>>>>,
     /// 刚复制过的操作栏（行 id）与恢复计时（v1 1.6 秒）
     copied_actions: Option<(String, Task<()>)>,
+    /// 只保留显示名，按每条历史回答实际使用的模型 ID 查找。
+    model_names: HashMap<String, SharedString>,
     /// ask_user 提问卡（按工具调用 id）；卡内状态变化时重测所在行
     ask_cards: HashMap<String, (Entity<AskUserCard>, Subscription)>,
     /// 回答回调（路由器提供，经 engine 回传）
@@ -194,6 +197,7 @@ impl Transcript {
             nested_scroll: Rc::default(),
             painted_rows: Rc::default(),
             copied_actions: None,
+            model_names: HashMap::new(),
             ask_cards: HashMap::new(),
             answer: None,
             drag_source: drag::default_drag_source(),
@@ -232,6 +236,12 @@ impl Transcript {
             .lock()
             .ok()
             .and_then(|states| states.get(image_id).cloned())
+    }
+
+    pub(super) fn set_models(&mut self, models: &[buddy_engine::models::ModelInfo], cx: &mut Context<Self>) {
+        self.model_names = models.iter().filter(|m| !m.display_name.trim().is_empty())
+            .map(|m| (m.id.clone(), m.display_name.clone().into())).collect();
+        cx.notify();
     }
 
     /// 设置回答回调（提问卡的「确认 / 跳过」经它交给 engine）
@@ -444,14 +454,14 @@ impl Transcript {
         self.markdown = next;
     }
 
-    fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&mut self, ix: usize, frame: Option<SendFrame>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.rendered_rows += 1;
         let Some(row) = self.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
         let painted = self.painted_rows.clone();
         let id = row.id.clone();
-        let content = self.render_row_content(row, window, cx);
+        let content = self.render_row_content(row, frame, window, cx);
         let reduce_motion = crate::accessibility::prefers_reduced_motion();
         let highlight = self.search_highlight.as_ref().filter(|(targets, _)| targets.contains(&id)).map(|(_, started)| {
             let fade_elapsed = started.elapsed().saturating_sub(Duration::from_millis(motion::HISTORY_HIGHLIGHT_HOLD_MS));
@@ -484,6 +494,7 @@ impl Transcript {
     fn render_row_content(
         &mut self,
         row: Row,
+        frame: Option<SendFrame>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -507,7 +518,7 @@ impl Transcript {
                     window,
                     cx,
                     drag_source.clone(),
-                    self.send_motion.clone().filter(|motion| motion.message_id() == row.id),
+                    frame.filter(|_| self.send_motion.as_ref().is_some_and(|m| m.message_id() == row.id)),
                 ),
                 None => div().into_any_element(),
             },
@@ -519,13 +530,12 @@ impl Transcript {
                         .blocks
                         .as_deref()
                         .and_then(|blocks| blocks.get(*block))
-                }
-                .cloned();
+                };
                 let content: AnyElement = match content_block {
                     Some(ContentBlock::Thinking { content, is_open }) => {
                         // v1：流式思考 = 本消息最后一块、未闭合、且在流式中
                         let thinking_live =
-                            *live && is_open && row.pos.last && state.live.is_some();
+                            *live && *is_open && row.pos.last && state.live.is_some();
                         let expanded = self.think_expanded.get(&row.id).copied().unwrap_or(false);
                         let view = expanded.then(|| self.markdown.get(&row.id)).flatten().map(
                             |(md, _)| {
@@ -544,7 +554,7 @@ impl Transcript {
                         let weak = cx.entity().downgrade();
                         think_block::think_block(
                             SharedString::from(format!("think-{}", row.id)),
-                            &content,
+                            content,
                             thinking_live,
                             expanded,
                             view,
@@ -564,15 +574,16 @@ impl Transcript {
                             cx,
                         )
                     }
-                    Some(ContentBlock::Text { content }) => match self.markdown.get(&row.id) {
+                    Some(ContentBlock::Text { .. }) => match self.markdown.get(&row.id) {
                         Some((md, _)) => {
                             let mut style = markdown::message_style(window, cx);
-                            let source = normalize_markdown(&content);
+                            // update_markdown 已按行版本规范化，移动窗口时直接复用同一份源文本。
+                            let source = md.read(cx).source();
                             let live_reveal = *live && row.pos.last && state.live.is_some();
                             let timeline = self.reveal_timelines.entry(row.id.clone()).or_default();
                             // Rendering can outlive the final state notification. Observe
                             // here as well so the last batch remains animated after Done.
-                            timeline.observe(&source, now, live_reveal);
+                            timeline.observe(source, now, live_reveal);
                             let mut needs_frame = timeline.decorate(&mut style, now, reduce_motion);
                             if let Some(live_turn) =
                                 state.live.as_ref().filter(|_| *live && row.pos.last)
@@ -581,7 +592,7 @@ impl Transcript {
                                 if !reduce_motion && idle_ms < motion::STREAMING_STAR_IDLE_MS {
                                     needs_frame = true;
                                 } else {
-                                    let tail = streaming::tail(&source, true, 0);
+                                    let tail = streaming::tail(source, true, 0);
                                     needs_frame |= streaming::decorate(
                                         &mut style, &tail, idle_ms, &theme, reduce_motion,
                                     );
@@ -825,7 +836,7 @@ impl Transcript {
             }
             RowKind::Actions { msg } => {
                 let message = &state.messages[*msg];
-                let answer = message_actions::answer_text(message);
+                let message_id = message.id.clone();
                 // 本轮用户消息 = 行 id 的锚；它在行集合中才有「回到问题」
                 let anchor = row.id.split('#').next().unwrap_or_default().to_string();
                 let has_question = self
@@ -841,14 +852,21 @@ impl Transcript {
                 let bar = message_actions::message_actions(
                     &row.id,
                     message.created_at,
+                    message.model_id.as_ref().and_then(|id| self.model_names.get(id)).cloned(),
                     copied,
                     has_question,
                     move |_, _, cx| {
-                        if answer.is_empty() {
-                            return;
-                        }
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.clone()));
-                        let _ = w1.update(cx, |t, cx| t.mark_copied(id.clone(), cx));
+                        let _ = w1.update(cx, |t, cx| {
+                            let messages = &t.conversation.read(cx).state.messages;
+                            let Some(message) = messages.iter().find(|m| m.id == message_id) else {
+                                return;
+                            };
+                            let answer = message_actions::answer_text(message);
+                            if !answer.is_empty() {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer));
+                                t.mark_copied(id.clone(), cx);
+                            }
+                        });
                     },
                     move |_, _, cx| {
                         let _ = w2.update(cx, |t, cx| t.scroll_to_row(&anchor, cx));
@@ -864,6 +882,7 @@ impl Transcript {
                     window.request_animation_frame();
                 }
                 let status = div()
+                    .when_some(frame, |d, frame| d.opacity(frame.pending_opacity))
                     .flex()
                     .items_center()
                     .gap(px(m::SPACE_2))
@@ -871,7 +890,12 @@ impl Transcript {
                     .text_size(px(TextScale::secondary(cx)))
                     .text_color(theme.colors.text_muted)
                     .child(streaming::star_element(&theme, since, reduce_motion))
-                    .child(gpui::text!("模型正在思考中"));
+                    .child("正在等待回复")
+                    .when(!reduce_motion && since >= 4000., |d| d.child(
+                        div().text_color(theme.colors.text_tertiary)
+                            .text_size(px(m::FONT_SIZE_XS))
+                            .child(format!("{} 秒", (since / 1000.) as u64))
+                    ));
                 message_row::assistant_row_with_drag(row.pos, status, drag_source).into_any_element()
             }
         }
@@ -1327,8 +1351,10 @@ impl Transcript {
 
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(motion) = self.send_motion.as_ref().filter(|motion| motion.active()) {
-            motion.begin_frame();
+        let send_frame = self.send_motion.as_ref().and_then(|motion| {
+            motion.frame(window.viewport_size().height > px(super::composer::COMPACT_MAX_HEIGHT))
+        });
+        if send_frame.is_some() {
             window.request_animation_frame();
         }
         self.advance_scroll(window);
@@ -1390,7 +1416,7 @@ impl Render for Transcript {
             .child(
                 list(
                     self.list.clone(),
-                    cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx)),
+                    cx.processor(move |this, ix, window, cx| this.render_row(ix, send_frame, window, cx)),
                 )
                 .flex_grow(1.)
                 .size_full(),

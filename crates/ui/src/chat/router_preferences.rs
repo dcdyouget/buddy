@@ -6,6 +6,7 @@ use buddy_engine::models::{Theme, WebSearchBackend};
 #[derive(Clone)]
 pub(super) enum Preference {
     Hotkey(String),
+    SendWithModifier(bool),
     Theme(Theme),
     FontSize(u32),
     WebSearchBackend(WebSearchBackend),
@@ -18,6 +19,7 @@ impl Preference {
 
     fn kind(&self) -> PreferenceKind {
         match self {
+            Self::SendWithModifier(_) => PreferenceKind::SendKey,
             Self::Hotkey(_) => PreferenceKind::Hotkey,
             Self::Theme(_) => PreferenceKind::Theme,
             Self::FontSize(_) => PreferenceKind::FontSize,
@@ -28,6 +30,7 @@ impl Preference {
     fn apply(&self, config: &AppConfig) -> AppConfig {
         let mut next = config.clone();
         match self {
+            Self::SendWithModifier(value) => next.send_with_modifier = *value,
             Self::Hotkey(value) => next.hotkey = value.clone(),
             Self::Theme(value) => next.theme = value.clone(),
             Self::FontSize(value) => next.font_size = *value,
@@ -115,6 +118,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_config_uses_enter_to_send() {
+        let old: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!old.send_with_modifier);
+        let new = Preference::SendWithModifier(true).apply(&old);
+        let saved = serde_json::to_string(&new).unwrap();
+        assert!(
+            serde_json::from_str::<AppConfig>(&saved)
+                .unwrap()
+                .send_with_modifier
+        );
+    }
+
+    #[test]
     fn preferences_preserve_other_fields_and_each_other() {
         let mut config = AppConfig::default();
         config.allowed_paths = vec!["/tmp/test".into()];
@@ -122,9 +138,11 @@ mod tests {
         config.auto_start = true;
         let dark = Preference::Theme(Theme::Dark).apply(&config);
         let hotkey = Preference::Hotkey("CmdOrCtrl+Shift+K".into()).apply(&dark);
-        let font_size = Preference::FontSize(16).apply(&hotkey);
+        let modified = Preference::SendWithModifier(true).apply(&hotkey);
+        let font_size = Preference::FontSize(16).apply(&modified);
         let deepseek = Preference::WebSearchBackend(WebSearchBackend::DeepSeek).apply(&font_size);
         let mut expected = config;
+        expected.send_with_modifier = true;
         expected.theme = Theme::Dark;
         expected.font_size = 16;
         expected.hotkey = "CmdOrCtrl+Shift+K".into();

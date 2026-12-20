@@ -79,6 +79,8 @@ impl ShellConfig {
         Ok(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
+            // Buddy 自己命中拖动区并启动原生移动，让 AppKit 直接分发顶部按下事件。
+            app_owns_titlebar_drag: true,
             focus: false,
             // macOS 先补丁再显示；其他平台沿用 GPUI 不激活的创建路径。
             show: cfg!(not(target_os = "macos")),

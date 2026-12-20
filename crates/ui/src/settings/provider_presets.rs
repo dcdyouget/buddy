@@ -132,9 +132,86 @@ pub fn preset(id: &str) -> Option<&'static ProviderPreset> {
     PRESETS.iter().find(|item| item.id == id)
 }
 
+/// 两个旧 ID 共用智谱端点，界面只展示一次，旧配置仍可按原 ID 读取。
+pub(crate) fn visible_presets() -> impl Iterator<Item = &'static ProviderPreset> {
+    PRESETS.iter().filter(|preset| preset.id != "zhipu")
+}
+
+/// 支持按品牌、中文别名、API 域名查找。搜索不改变连接目标。
+pub(crate) fn matching_presets(
+    query: &str,
+) -> impl Iterator<Item = &'static ProviderPreset> + use<> {
+    let query = query.trim().to_lowercase();
+    visible_presets().filter(move |item| {
+        let aliases = match item.id {
+            "deepseek" => "深度求索",
+            "openai" => "chatgpt gpt",
+            "anthropic" => "claude",
+            "moonshot" => "kimi",
+            "glm" => "zhipu zai",
+            "qwen" => "阿里 百炼 dashscope",
+            "doubao" => "字节 豆包 火山引擎",
+            "minimax" => "海螺",
+            _ => "",
+        };
+        item.name.to_lowercase().contains(&query)
+            || item.id.contains(&query)
+            || item.url.contains(&query)
+            || aliases.contains(&query)
+    })
+}
+
+/// 仅跳转到内置的官方页面，链接不包含表单值。
+pub(crate) fn key_url(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "deepseek" => "https://platform.deepseek.com/api_keys",
+        "openai" => "https://platform.openai.com/api-keys",
+        "anthropic" => "https://platform.claude.com/docs/en/get-api-key",
+        "openrouter" => "https://openrouter.ai/settings/keys",
+        "glm" | "zhipu" => "https://docs.bigmodel.cn/cn/guide/start/quick-start",
+        "minimax" => "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+        "moonshot" => "https://platform.moonshot.cn/console/api-keys",
+        "qwen" => "https://help.aliyun.com/zh/model-studio/get-api-key",
+        "qianfan" => "https://console.bce.baidu.com/iam/#/iam/apikey/list",
+        "doubao" => "https://console.volcengine.com/ark/region:cn-beijing/apiKey",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::PRESETS;
+
+    #[test]
+    fn preset_links_are_fixed_and_each_endpoint_is_shown_once() {
+        let mut endpoints = std::collections::HashSet::new();
+        for preset in super::visible_presets() {
+            assert!(endpoints.insert(preset.url));
+            assert!(super::key_url(preset.id).unwrap().starts_with("https://"));
+        }
+        assert_eq!(super::key_url("custom"), None);
+        assert_eq!(super::key_url("zhipu"), super::key_url("glm"));
+    }
+
+    #[test]
+    fn search_matches_domains_and_localized_names_without_duplicates() {
+        for (query, id) in [
+            (" KIMI ", "moonshot"),
+            ("Claude", "anthropic"),
+            ("智谱", "glm"),
+            ("ZhiPu", "glm"),
+            ("百炼", "qwen"),
+            ("api.DEEPSEEK.com", "deepseek"),
+        ] {
+            let matches: Vec<_> = super::matching_presets(query).map(|p| p.id).collect();
+            assert_eq!(matches, [id]);
+        }
+        assert_eq!(
+            super::matching_presets("").count(),
+            super::visible_presets().count()
+        );
+        assert!(super::matching_presets("unknown.local").next().is_none());
+    }
 
     #[test]
     fn matches_v1_provider_presets() {

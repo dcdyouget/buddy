@@ -10,9 +10,7 @@ use crate::accessibility;
 #[cfg(any(target_os = "macos", test))]
 use crate::theme_system::{easing, tokens::motion};
 use gpui::{AsyncApp, Context, Subscription, Window, WindowHandle};
-use std::time::Duration;
-#[cfg(target_os = "macos")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SAVE_DELAY: Duration = Duration::from_millis(160);
 #[cfg(any(target_os = "macos", test))]
@@ -20,12 +18,32 @@ const RESIZE_DURATION: Duration = Duration::from_millis(motion::DURATION_NORMAL 
 
 pub(super) fn observe(window: &mut Window, cx: &Context<AppShell>) -> [Subscription; 2] {
     let bounds = cx.observe_window_bounds(window, |shell, window, cx| {
+        // 连续移动时只推迟截止时间，复用同一个任务，避免每次位置事件都重建定时器。
+        let deadline = Instant::now() + SAVE_DELAY;
+        if let Some((pending, _)) = &mut shell.pending_position_save {
+            *pending = deadline;
+            return;
+        }
         let handle = window.window_handle().downcast::<AppShell>().unwrap();
-        // Dropping the previous task cancels its timer; only the last native position is saved.
-        shell.pending_position_save = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SAVE_DELAY).await;
-            let _ = handle.update(cx, |shell, window, _| save_current(shell, window));
-        }));
+        let task = cx.spawn(async move |_, cx| {
+            let mut delay = SAVE_DELAY;
+            loop {
+                cx.background_executor().timer(delay).await;
+                let remaining = handle.update(cx, |shell, window, _| {
+                    let (deadline, _) = shell.pending_position_save.as_ref()?;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        return Some(remaining);
+                    }
+                    shell.pending_position_save = None;
+                    save_current(shell, window);
+                    None
+                });
+                let Ok(Some(next)) = remaining else { break };
+                delay = next;
+            }
+        });
+        shell.pending_position_save = Some((deadline, task));
     });
     let activation = cx.observe_window_activation(window, |shell, window, _cx| {
         if window.is_window_active() {

@@ -3,15 +3,18 @@
 //! 模型 ID 是配置中的完整作用域 ID。这里始终按 `ModelInfo.provider_id` 找到
 //! Provider，再比较完整 ID；原始模型 ID 可能包含 `::`，不能从字符串猜测归属。
 
-use buddy_engine::models::{AppConfig, ModelInfo};
+use super::provider_form::ProviderSubmission;
+use buddy_engine::models::AppConfig;
 
 /// 支持的模型编辑操作。
 #[derive(Clone, Debug)]
 pub enum ModelEdit {
+    /// 整体同步一个服务商，提交前校验连接快照。
+    SyncCatalog(ProviderSubmission),
     /// 将一个已存在的模型设为默认模型。
     SetDefault(String),
-    /// 切换模型在所属 Provider 下的启用状态。
-    ToggleEnabled(String),
+    /// 保存收藏的目标状态，连续操作时不依赖前一次是否写入成功。
+    SetFavorite(String, bool),
     /// 更新上下文窗口 token 数。
     SetContext(String, u32),
     /// 更新图片输入能力。
@@ -25,15 +28,25 @@ pub enum ModelEdit {
 /// 找不到模型、所属 Provider 或不允许的能力变更时返回内容相同的克隆，
 /// 这样调用方可以把未知事件安全地当作 no-op 处理。
 pub fn apply_model_edit(config: &AppConfig, edit: &ModelEdit) -> AppConfig {
-    let mut next = config.clone();
     let model_id = match edit {
+        ModelEdit::SyncCatalog(submission) => {
+            if config
+                .providers
+                .iter()
+                .any(|p| super::provider_merge::same_connection(p, &submission.provider))
+            {
+                return super::provider_merge::merge_provider(config, submission);
+            }
+            return config.clone();
+        }
         ModelEdit::SetDefault(id)
-        | ModelEdit::ToggleEnabled(id)
+        | ModelEdit::SetFavorite(id, _)
         | ModelEdit::SetContext(id, _)
         | ModelEdit::SetVision(id, _)
         | ModelEdit::SetImageGeneration(id, _) => id,
     };
 
+    let mut next = config.clone();
     let Some(model_index) = next.models.iter().position(|model| model.id == *model_id) else {
         return next;
     };
@@ -47,33 +60,15 @@ pub fn apply_model_edit(config: &AppConfig, edit: &ModelEdit) -> AppConfig {
     };
 
     match edit {
+        ModelEdit::SyncCatalog(_) => unreachable!("handled before existing model lookup"),
         ModelEdit::SetDefault(_) => {
             next.selected_model_id = model_id.clone();
         }
-        ModelEdit::ToggleEnabled(_) => {
-            let provider = &mut next.providers[provider_index];
-            if let Some(index) = provider
-                .enabled_model_ids
-                .iter()
-                .position(|id| id == model_id)
-            {
-                provider.enabled_model_ids.remove(index);
+        ModelEdit::SetFavorite(_, enabled) => {
+            if *enabled {
+                next.favorite_model_ids.insert(model_id.clone());
             } else {
-                provider.enabled_model_ids.push(model_id.clone());
-            }
-
-            let selected_is_enabled = next
-                .models
-                .iter()
-                .find(|model| model.id == next.selected_model_id)
-                .is_some_and(|model| model_enabled(&next, model));
-            if !selected_is_enabled {
-                next.selected_model_id = next
-                    .models
-                    .iter()
-                    .find(|model| model_enabled(&next, model))
-                    .map(|model| model.id.clone())
-                    .unwrap_or_default();
+                next.favorite_model_ids.remove(model_id);
             }
         }
         ModelEdit::SetContext(_, value) => {
@@ -93,19 +88,6 @@ pub fn apply_model_edit(config: &AppConfig, edit: &ModelEdit) -> AppConfig {
     }
 
     next
-}
-
-/// 判断模型是否在其所属 Provider 的启用列表中。
-pub fn model_enabled(config: &AppConfig, model: &ModelInfo) -> bool {
-    config
-        .providers
-        .iter()
-        .find(|provider| provider.id == model.provider_id)
-        .is_some_and(|provider| provider_enabled(provider, &model.id))
-}
-
-fn provider_enabled(provider: &buddy_engine::models::ProviderConfig, model_id: &str) -> bool {
-    provider.enabled_model_ids.iter().any(|id| id == model_id)
 }
 
 /// 返回 v1 的上下文窗口选项，并保留当前值的精确 token 数。

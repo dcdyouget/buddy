@@ -22,7 +22,7 @@ static NEXT_SANDBOX: AtomicU64 = AtomicU64::new(0);
 
 /// 执行一次真实窗口行为自检。
 ///
-/// macOS 锁屏、事件访问权限不足和非 macOS 平台都会输出明确的 `BLOCKED`
+/// macOS 锁屏或平台不受支持时输出明确的 `BLOCKED`
 /// 并返回 `false`，不会把无法观测当作通过。
 pub async fn run(cx: &mut AsyncApp) -> bool {
     #[cfg(target_os = "windows")]
@@ -266,7 +266,7 @@ async fn run_native_checks(handle: WindowHandle<AppShell>, cx: &mut AsyncApp) ->
 
     let entrance = check_runtime_entrance(handle, cx).await;
     println!(
-        "T12-05 首帧门控 / 呼出落定 / 恢复焦点不重播：{}",
+        "T12-05 快捷键呼出 / 草稿保留 / 恢复焦点不重播：{}",
         if entrance { "PASS" } else { "FAIL" }
     );
     let conversation_expand = check_conversation_expand(handle, cx).await;
@@ -358,12 +358,19 @@ async fn check_conversation_expand(handle: WindowHandle<AppShell>, cx: &mut Asyn
 
 #[cfg(target_os = "macos")]
 async fn check_runtime_entrance(handle: WindowHandle<AppShell>, cx: &mut AsyncApp) -> bool {
+    const DRAFT: &str = "保留这条草稿";
+    let Ok(composer) = handle.read_with(cx, |shell, cx| {
+        shell.router().read(cx).composer().clone()
+    }) else {
+        return false;
+    };
+    composer.update(cx, |composer, cx| composer.set_draft(DRAFT, cx));
     if super::runtime::hide(handle, cx).await.is_err() {
         return false;
     }
     let deadline = cx.background_executor().timer(Duration::from_secs(3));
     let shown = tokio::select! {
-        result = super::runtime::show(handle, cx) => result.is_ok(),
+        result = super::runtime::toggle(handle, cx) => result.is_ok(),
         _ = deadline => false,
     };
     if !shown {
@@ -390,7 +397,9 @@ async fn check_runtime_entrance(handle: WindowHandle<AppShell>, cx: &mut AsyncAp
             shell.entrance_phase() == super::entrance::EntrancePhase::Settled
         })
         .unwrap_or(false);
-    settled && focused && not_replayed
+    let draft_preserved = composer.read_with(cx, |composer, cx| composer.draft(cx) == DRAFT);
+    composer.update(cx, |composer, cx| composer.set_draft("", cx));
+    settled && focused && not_replayed && draft_preserved
 }
 
 #[cfg(target_os = "macos")]
@@ -583,9 +592,6 @@ fn macos_preflight() -> Result<(), &'static str> {
     if macos_session_locked()? {
         return Err("macOS 会话已锁定，请解锁桌面后重试");
     }
-    if !macos_event_access() {
-        return Err("未获得 CGEventPost 权限，窗口激活自检被阻止");
-    }
     Ok(())
 }
 
@@ -611,11 +617,6 @@ fn macos_session_locked() -> Result<bool, &'static str> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_event_access() -> bool {
-    unsafe { CGPreflightPostEventAccess() }
-}
-
-#[cfg(target_os = "macos")]
 const UTF8: u32 = 0x0800_0100;
 
 #[cfg(target_os = "macos")]
@@ -625,7 +626,6 @@ type CfRef = *const std::ffi::c_void;
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn CGSessionCopyCurrentDictionary() -> CfRef;
-    fn CGPreflightPostEventAccess() -> bool;
     fn CFDictionaryGetValue(dictionary: CfRef, key: CfRef) -> CfRef;
     fn CFStringCreateWithCString(
         allocator: CfRef,

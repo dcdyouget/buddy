@@ -2,6 +2,7 @@
 //!
 //! 图形取自 v1 所用的 Lucide（`lucide-react`，ISC，见 `THIRD_PARTY_NOTICES.md`）；
 //! `streaming-star.svg` 为 Buddy 按 v1 `.streaming-next-star` 的 `clip-path` 多边形自绘。
+//! 模型收藏、全部模型图标为自绘，服务商标志取自 Lobe Icons（MIT）。
 //! 文件在 `crates/ui/assets/icons/`，编译期嵌入。GPUI 把 SVG 当作蒙版绘制，
 //! 颜色取元素的 `text_color`（等价于 v1 的 `stroke="currentColor"`）。
 //!
@@ -40,6 +41,32 @@ macro_rules! icons {
 }
 
 icons! {
+    /// 收藏
+    Favorite => "favorite",
+    /// 已收藏
+    FavoriteFilled => "favorite-filled",
+    /// 全部模型
+    ModelGrid => "model-grid",
+    /// DeepSeek 服务商标志
+    DeepSeek => "provider-deepseek",
+    /// OpenAI 服务商标志
+    OpenAI => "provider-openai",
+    /// Anthropic 服务商标志
+    Anthropic => "provider-anthropic",
+    /// OpenRouter 服务商标志
+    OpenRouter => "provider-openrouter",
+    /// Zhipu 服务商标志
+    Zhipu => "provider-zhipu",
+    /// MiniMax 服务商标志
+    MiniMax => "provider-minimax",
+    /// Moonshot 服务商标志
+    Moonshot => "provider-moonshot",
+    /// Qwen 服务商标志
+    Qwen => "provider-qwen",
+    /// Baidu 服务商标志
+    Baidu => "provider-baidu",
+    /// Doubao 服务商标志
+    Doubao => "provider-doubao",
     /// 复制（lucide `copy`）
     Copy => "copy",
     /// 对勾（lucide `check`）
@@ -132,6 +159,35 @@ icons! {
     RefreshCw => "refresh-cw",
     /// 流式四角星（Buddy 自绘，v1 `.streaming-next-star`）
     StreamingStar => "streaming-star",
+}
+
+/// 内置服务商在选择器和设置里使用相同标志。自定义接口由调用方显示名称首字。
+pub(crate) fn provider_icon(
+    id: &str,
+    size: Pixels,
+    theme: &crate::theme_system::Theme,
+) -> Option<Icon> {
+    use crate::theme_system::{Appearance, tokens::provider as tint};
+    let (logo, color) = match id {
+        "deepseek" => (IconName::DeepSeek, tint::OCEAN),
+        "openai" => (IconName::OpenAI, tint::JADE),
+        "anthropic" => (IconName::Anthropic, tint::COPPER),
+        "openrouter" => (IconName::OpenRouter, tint::TEAL),
+        "zhipu" | "glm" => (IconName::Zhipu, tint::OCEAN),
+        "minimax" => (IconName::MiniMax, tint::CORAL),
+        "moonshot" => {
+            return Some(icon(IconName::Moonshot, size).text_color(theme.colors.text_primary));
+        }
+        "qwen" => (IconName::Qwen, tint::TEAL),
+        "qianfan" => (IconName::Baidu, tint::OCEAN),
+        "doubao" => (IconName::Doubao, tint::TEAL),
+        _ => return None,
+    };
+    let rgb = match theme.appearance {
+        Appearance::Light => color.0,
+        Appearance::Dark => color.1,
+    };
+    Some(icon(logo, size).text_color(gpui::rgb(rgb)))
 }
 
 /// 方形图标；颜色随父元素或自身的 `text_color`

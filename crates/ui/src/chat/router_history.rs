@@ -2,7 +2,7 @@ use super::*;
 use buddy_engine::storage::HistoryMatch;
 
 impl PageRouter {
-    /// 切换历史搜索；紧凑气泡及设置页不处理此命令。
+    /// 切换历史搜索；紧凑气泡可直接进入搜索。
     pub fn toggle_history_search(&mut self, cx: &mut Context<Self>) {
         self.transition(cx, |pages| pages.toggle_history_search());
     }
@@ -40,7 +40,11 @@ impl PageRouter {
                             transcript.reveal_search_result(result.message_id(), cx)
                         });
                         if located {
-                            this.close_history_search(cx);
+                            if this.pages.previous() == Some(Page::Empty) {
+                                this.transition(cx, |pages| pages.set_page(Page::Conversation));
+                            } else {
+                                this.close_history_search(cx);
+                            }
                             None
                         } else {
                             Some("没有找到这条历史消息，请重新查询".into())

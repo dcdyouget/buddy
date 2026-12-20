@@ -135,19 +135,13 @@ mod tests {
     }
 
     #[test]
-    fn picks_first_installed_like_webkit() {
-        // 本机情形：装了 Fira Code 与 PingFang SC
-        let f = resolve_stack(
-            fonts::FONT_SANS,
-            &set(&["Fira Code", "PingFang SC"]),
-            SYSTEM_UI,
-        );
-        assert_eq!(f.family.as_ref(), "Fira Code");
-        // 其后：-apple-system → .SystemUIFont，再到 PingFang SC；未安装者与通用族被略去
-        assert_eq!(
-            fallbacks(&f),
-            vec![SYSTEM_UI.to_string(), "PingFang SC".to_string()]
-        );
+    fn monospace_is_reserved_for_code_even_when_installed() {
+        let installed = set(&["Fira Code", "PingFang SC"]);
+        let body = resolve_stack(fonts::FONT_SANS, &installed, SYSTEM_UI);
+        assert_eq!(body.family.as_ref(), SYSTEM_UI);
+        assert_eq!(fallbacks(&body), vec!["PingFang SC".to_string()]);
+        let code = resolve_stack(fonts::FONT_MONO, &installed, SYSTEM_MONO);
+        assert_eq!(code.family.as_ref(), "Fira Code");
     }
 
     #[test]

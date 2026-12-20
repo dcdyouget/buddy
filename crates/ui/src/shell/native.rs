@@ -174,6 +174,18 @@ pub(crate) fn prepare_main_window(
 #[cfg(target_os = "macos")]
 const NS_WINDOW_ANIMATION_NONE: i64 = 2;
 
+/// GPUI 给 PopUp 配置了工具窗口的显隐动画。模型菜单应当跟随输入立即收起。
+#[cfg(target_os = "macos")]
+pub(crate) fn disable_popup_animation(window: &Window) -> Result<(), NativeWindowError> {
+    ensure_main_thread()?;
+    let native = ns_window(window)?;
+    // 只改变当前弹窗的动画策略，不改主窗口样式或第一响应者。
+    unsafe {
+        let _: () = objc::msg_send![native, setAnimationBehavior: NS_WINDOW_ANIMATION_NONE];
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 impl PreparedMainWindow {
     pub(crate) fn apply_and_show(self) -> Result<NativeWindowSnapshot, NativeWindowError> {

@@ -74,9 +74,9 @@ pub fn decorations(theme: &Theme, body: f32) -> MarkdownDecorations {
                 .left_0()
                 .top(px(em * 0.14))
                 .bottom(px(em * 0.12))
-                .w(px(3.))
+                .w(px(2.))
                 .rounded(px(m::RADIUS_FULL))
-                .bg(linear_gradient(180., linear_color_stop(c.markdown_accent, 0.), linear_color_stop(c.markdown_accent_line, 1.)));
+                .bg(c.markdown_accent_line);
             let heading = heading.pl(px(m::SPACE_3)).child(bar);
             if level != 1 {
                 return heading;
@@ -210,7 +210,7 @@ fn bullet(kind: ListBulletKind, c: &'static Palette, body: f32, cx: &App) -> Any
                     .h(px(m::SPACE_4))
                     .px(px(3.))
                     .rounded(px(m::RADIUS_FULL))
-                    .bg(c.markdown_accent_soft)
+                    .bg(Hsla::from(c.markdown_accent_soft).opacity(0.62))
                     .text_color(c.markdown_accent_strong)
                     .font_family(fonts::mono_font(cx).family)
                     .font_weight(FontWeight(m::FONT_WEIGHT_EMPHASIS))

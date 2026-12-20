@@ -1,107 +1,157 @@
-//! AddProviderPanel 根元素。
+//! 固定标题、服务商侧栏和底部操作，连接表单可独立滚动。
 
-use super::panel::AddProviderPanel;
-use crate::chat::drag;
-use crate::theme_system::{tokens::metrics as m, BuddyTheme};
-use gpui::{div, prelude::*, px, Context, KeyDownEvent, Render, Window};
+use super::panel::{AddProviderPanel, ProviderEvent};
+use crate::{
+    chat::drag,
+    theme_system::{BuddyTheme, tokens::metrics as m},
+};
+use gpui::{
+    App, Context, Focusable, FontWeight, KeyDownEvent, Render, Window, canvas, div, prelude::*, px,
+};
 
 mod fields;
 mod layout;
-mod models;
 mod presets;
+
+fn bounds<S: Into<String>>(this: &AddProviderPanel, id: S) -> impl IntoElement + use<S> {
+    let id = id.into();
+    let map = this.bounds.clone();
+    canvas(
+        |_, _, _| {},
+        move |rect, _, _, _| {
+            map.borrow_mut().insert(id, rect);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+fn action(
+    this: &AddProviderPanel,
+    id: &str,
+    enabled: bool,
+    cx: &mut Context<AddProviderPanel>,
+    run: impl Fn(&mut AddProviderPanel, &mut Window, &mut Context<AddProviderPanel>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let c = cx.buddy_theme().colors;
+    let primary = id == "add";
+    let highlight = if primary {
+        c.buddy_primary_600
+    } else {
+        c.primary_tint_soft
+    };
+    let handle = this.focus_handle(id).expect("registered provider control");
+    div()
+        .id(id.to_owned())
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(m::SPACE_1))
+        .rounded(px(m::RADIUS_MD))
+        .text_color(c.buddy_primary)
+        .text_size(px(m::FONT_SIZE_SM))
+        .font_weight(FontWeight(500.))
+        .when(this.active, |d| {
+            d.track_focus(&handle).focus_visible(|s| {
+                s.bg(if primary {
+                    c.buddy_primary_600
+                } else {
+                    c.primary_tint_strong
+                })
+            })
+        })
+        .when(primary, |d| {
+            if enabled {
+                d.bg(c.buddy_primary).text_color(c.text_on_primary)
+            } else {
+                d.bg(c.primary_tint_soft).text_color(c.text_muted)
+            }
+        })
+        .when(!primary && (!enabled || this.saving), |d| d.opacity(0.6))
+        .when(this.active && !this.saving && enabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(highlight))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.active && !this.saving {
+                        window.focus(&handle, cx);
+                        run(this, window, cx);
+                    }
+                }))
+        })
+        .child(bounds(this, id))
+}
+
+fn footer(this: &AddProviderPanel, cx: &mut Context<AddProviderPanel>) -> gpui::Div {
+    let c = cx.buddy_theme().colors;
+    let ready = this.form.ready();
+    let label = if this.saving {
+        "保存中…"
+    } else if this.form.busy == super::Busy::Fetch {
+        "连接中…"
+    } else if this.updating() {
+        "更新服务商"
+    } else {
+        "添加服务商"
+    };
+    let status = if this.using_manual_id(cx) {
+        "将使用指定的模型 ID"
+    } else if this.form.busy == super::Busy::Fetch {
+        "正在同步服务商的全部模型…"
+    } else if this.updating() {
+        "将更新连接并同步全部模型"
+    } else {
+        "添加后，可在对话中直接切换全部模型"
+    };
+    div()
+        .flex_none()
+        .h(px(m::SPACE_12 + m::SPACE_2))
+        .px(px(m::SPACE_4))
+        .flex()
+        .items_center()
+        .gap(px(m::SPACE_2))
+        .border_t_1()
+        .border_color(c.border_subtle)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(m::FONT_SIZE_SM))
+                .text_color(c.text_muted)
+                .child(status),
+        )
+        .child(
+            action(this, "cancel", true, cx, |_, _, cx| {
+                cx.emit(ProviderEvent::Back)
+            })
+            .h(px(m::SPACE_8))
+            .px(px(m::SPACE_3))
+            .text_color(c.text_primary)
+            .child("取消"),
+        )
+        .child(
+            action(this, "add", ready, cx, |this, _, cx| this.submit(cx))
+                .h(px(m::SPACE_8))
+                .px(px(m::SPACE_4))
+                .child(label),
+        )
+}
 
 impl Render for AddProviderPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.active && self.take_focus_pending() {
-            if let Some(back) = self.focus_handle("back") {
-                window.focus(&back, cx);
-            }
+            window.focus(&self.provider_search.focus_handle(cx), cx);
         }
+        self.bounds.borrow_mut().clear();
+        let compact = window.viewport_size().height < px(600.);
         let c = cx.buddy_theme().colors;
-        let active = self.active && !self.saving;
-        let cancel_map = self.bounds.clone();
-        let cancel_focus = self.focus_handle("cancel").expect("provider cancel focus");
-        let cancel_click_focus = cancel_focus.clone();
-        let cancel = crate::settings::controls::button("cancel", "取消", cx)
-            .relative()
-            .text_size(px(m::FONT_SIZE_BASE))
-            .bg(c.bg_elevated)
-            .text_color(c.text_primary)
-            .when(active, |d| {
-                d.track_focus(&cancel_focus)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        window.focus(&cancel_click_focus, cx);
-                        cx.emit(super::ProviderEvent::Back);
-                    }))
-            })
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.active && !this.saving && activate(event) {
-                    cx.emit(super::ProviderEvent::Back);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(
-                gpui::canvas(
-                    |_, _, _| {},
-                    move |rect, _, _, _| {
-                        cancel_map.borrow_mut().insert("cancel".into(), rect);
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            );
-        let add_map = self.bounds.clone();
-        let add_focus = self.focus_handle("add").expect("provider add focus");
-        let add = crate::settings::controls::button(
-            "add",
-            if self.saving {
-                "保存中…"
-            } else {
-                "添加"
-            },
-            cx,
-        )
-        .relative()
-        .text_size(px(m::FONT_SIZE_BASE))
-        .bg(c.buddy_primary)
-        .text_color(c.text_on_primary)
-        .border_color(c.buddy_primary)
-        .when(!self.form.can_add() || !active, |d| {
-            d.bg(c.border_default)
-                .border_color(c.border_default)
-                .opacity(0.5)
-        })
-        .when(active, |d| {
-            d.track_focus(&add_focus)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle("add").expect("provider add focus"), cx);
-                    this.submit(cx);
-                }))
-        })
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            if this.active && !this.saving && activate(event) {
-                this.submit(cx);
-                cx.stop_propagation();
-            }
-        }))
-        .child(
-            gpui::canvas(
-                |_, _, _| {},
-                move |rect, _, _, _| {
-                    add_map.borrow_mut().insert("add".into(), rect);
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        );
-        let panel_focus = self.focus.clone();
         div()
             .id("provider-panel")
-            .track_focus(&panel_focus)
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -110,65 +160,61 @@ impl Render for AddProviderPanel {
             .when(self.active, |d| {
                 d.occlude()
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key.as_str() == "tab" {
-                            this.focus_next(window, cx, event.keystroke.modifiers.shift);
+                        let key = &event.keystroke;
+                        if key.key == "tab" {
+                            this.focus_next(window, cx, key.modifiers.shift);
                             cx.notify();
-                            cx.stop_propagation();
-                        } else if activate(event) && this.activate_focused(window, cx) {
                             cx.stop_propagation();
                         }
                     }))
-                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key.as_str() == "escape" {
-                            cx.emit(super::ProviderEvent::Back);
+                    .capture_action(cx.listener(
+                        |this, _: &crate::text_area::Submit, window, cx| {
+                            if !this.composing(window, cx) && this.input_enter(window, cx) {
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" && !this.saving {
+                            cx.emit(ProviderEvent::Back);
                             cx.stop_propagation();
                         }
                     }))
             })
-            .children([
+            .child(
                 drag::region_if(&self.drag_source, self.active)
                     .absolute()
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(m::SPACE_3)),
-                drag::region_if(&self.drag_source, self.active)
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(m::SPACE_3)),
-                drag::region_if(&self.drag_source, self.active)
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(m::SPACE_4)),
-                drag::region_if(&self.drag_source, self.active)
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(m::SPACE_4)),
-            ])
+                    .h(px(m::SPACE_2)),
+            )
             .child(layout::header(self, cx))
-            .child(layout::content(self, cx))
             .child(
                 div()
-                    .flex_none()
-                    .px(px(m::SPACE_4))
-                    .py(px(m::SPACE_3))
                     .flex()
-                    .justify_end()
-                    .gap(px(m::SPACE_3))
-                    .border_t_1()
-                    .border_color(c.border_subtle)
-                    .child(cancel)
-                    .child(add),
+                    .flex_1()
+                    .min_h_0()
+                    .child(presets::sidebar(self, compact, cx))
+                    .child(layout::content(self, compact, cx)),
             )
+            .child(footer(self, cx))
     }
 }
 
-pub(super) fn activate(event: &KeyDownEvent) -> bool {
-    matches!(event.keystroke.key.as_str(), "enter" | "space")
+impl AddProviderPanel {
+    fn composing(&self, window: &Window, cx: &App) -> bool {
+        [
+            &self.provider_search,
+            &self.url_field,
+            &self.name_field,
+            &self.key_field,
+            &self.manual_id,
+        ]
+        .iter()
+        .any(|field| {
+            field.focus_handle(cx).is_focused(window)
+                && field.read(cx).input().read(cx).is_composing()
+        })
+    }
 }

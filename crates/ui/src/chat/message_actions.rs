@@ -4,14 +4,14 @@
 //! |----|------|
 //! | 复制回答：正文块以空行连接后去首尾空白（`getAnswerText`）；成功后 1.6 秒显示「已复制」 | [`answer_text`]、[`COPIED_FEEDBACK`] |
 //! | 回到问题：滚到本轮用户消息的顶部 | 由列表处理 |
-//! | 时间：`YYYY-MM-DD HH:MM`（本地时区，等宽数字） | [`format_time`] |
-//! | 外框：圆角 lg、细边框、`--control-surface` 72%、inset 高光 + `--shadow-static`；与正文间距 space-3 | 同 |
+//! | 时间：`YYYY-MM-DD HH:MM`（本地时区，今天只显示时间） | [`format_time`] |
+//! | 行内操作与正文间距 space-3 | 悬停时显示底色 |
 
 use crate::icons::{IconName, icon};
-use crate::theme_system::{BuddyTheme, box_shadows, fonts, tokens::metrics as m};
+use crate::theme_system::{BuddyTheme, tokens::metrics as m};
 use buddy_engine::models::Message;
 use buddy_engine::streaming::ContentBlock;
-use gpui::{AnyElement, App, BoxShadow, ClickEvent, FontWeight, Hsla, SharedString, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, App, ClickEvent, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use std::time::Duration;
 
 /// 「已复制」反馈时长（v1 `setTimeout(..., 1600)`）
@@ -46,7 +46,8 @@ fn action_button(id: SharedString, name: IconName, label: &'static str, active: 
     let c = theme.colors;
     div()
         .id(id)
-        .min_w(px(m::SPACE_6 + m::SPACE_1))
+        // 给三字的「已复制」留足宽度，反馈出现时其余按钮不移动。
+        .min_w(px(m::SPACE_8 * 2. + m::SPACE_3))
         .h(px(m::SPACE_6))
         .px(px(m::SPACE_2))
         .border_1()
@@ -64,7 +65,7 @@ fn action_button(id: SharedString, name: IconName, label: &'static str, active: 
             |b| b.text_color(c.buddy_primary).bg(c.primary_tint_soft).border_color(c.primary_tint_strong),
             |b| {
                 b.text_color(c.text_muted).border_color(Hsla::transparent_black()).hover(|s| {
-                    s.text_color(c.text_primary).bg(c.control_surface).border_color(c.border_default).shadow(box_shadows(theme.shadows.shadow_static))
+                    s.text_color(c.text_primary).bg(c.bg_sunken)
                 })
             },
         )
@@ -78,6 +79,7 @@ fn action_button(id: SharedString, name: IconName, label: &'static str, active: 
 pub fn message_actions(
     id: &str,
     created_at: u64,
+    model_name: Option<SharedString>,
     copied: bool,
     has_question: bool,
     on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -86,36 +88,38 @@ pub fn message_actions(
 ) -> AnyElement {
     let theme = cx.buddy_theme();
     let c = theme.colors;
-    let mut shadows = vec![BoxShadow { color: c.surface_highlight.into(), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }];
-    shadows.extend(box_shadows(theme.shadows.shadow_static));
+    let time = format_time(created_at);
+    let today = chrono::Local::now().format("%Y-%m-%d ").to_string();
+    let label = time.strip_prefix(&today).unwrap_or(&time).to_owned();
     div()
         .flex()
         .child(
             div()
                 .mt(px(m::SPACE_3))
                 .min_h(px(m::SPACE_6 + m::SPACE_1))
-                .pl(px(m::SPACE_2))
-                .pr(px(m::SPACE_1))
-                .py(px(m::SPACE_1 / 2.0))
-                .border_1()
-                .border_color(c.border_subtle)
-                .rounded(px(m::RADIUS_LG))
                 .flex()
                 .items_center()
                 .gap(px(m::SPACE_1 / 2.0))
                 .text_color(c.text_muted)
-                .bg(Hsla::from(c.control_surface).opacity(0.72))
-                .shadow(shadows)
                 .child(action_button(SharedString::from(format!("{id}-copy")), if copied { IconName::Check } else { IconName::Copy }, if copied { "已复制" } else { "复制" }, copied, on_copy, cx))
                 .when(has_question, |d| d.child(action_button(SharedString::from(format!("{id}-back")), IconName::ArrowUp, "回到问题", false, on_back, cx)))
-                .child(div().w(px(1.0)).h(px(m::SPACE_4)).mx(px(m::SPACE_1)).flex_none().bg(c.border_default))
+                .when_some(model_name, |d, model| d.child(
+                    div().id(SharedString::from(format!("{id}-model")))
+                        .ml(px(m::SPACE_2)).max_w(px(190.)).min_w_0().truncate()
+                        .text_size(px(m::FONT_SIZE_XS)).text_color(c.text_tertiary)
+                        .tooltip({
+                            let name = model.clone();
+                            move |_,cx| crate::components::TextTooltip::view(name.clone(),cx)
+                        })
+                        .child(model)
+                ).child(div().mx(px(m::SPACE_1)).size(px(2.)).rounded(px(m::RADIUS_FULL)).bg(c.text_tertiary)))
                 .child(
-                    div()
+                    div().id(SharedString::from(format!("{id}-time")))
                         .px(px(m::SPACE_1))
                         .text_size(px(m::FONT_SIZE_XS))
-                        .font_weight(FontWeight(500.0))
-                        .font_family(fonts::mono_font(cx).family)
-                        .child(SharedString::from(format_time(created_at))),
+                        .text_color(c.text_tertiary)
+                        .tooltip(move |_, cx| crate::components::TextTooltip::view(time.clone(), cx))
+                        .child(label),
                 ),
         )
         .into_any_element()

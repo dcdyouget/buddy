@@ -3,9 +3,8 @@
 //! 该模块不触碰 engine 或 GPUI；异步请求由上层启动，再把带 revision 的结果交回。
 
 use buddy_engine::models::{ModelInfo, ProviderConfig};
-use std::collections::BTreeSet;
 
-use super::provider_presets::{preset, CUSTOM_PRESET_ID};
+use super::provider_presets::{CUSTOM_PRESET_ID, preset};
 
 #[path = "provider_form_model.rs"]
 mod model;
@@ -16,7 +15,7 @@ mod tests;
 const DEFAULT_PROTOCOL: &str = "openai_compatible";
 const DEFAULT_THINKING_FORMAT: &str = "openai";
 const DEFAULT_MAX_TOKENS_FIELD: &str = "max_tokens";
-const EMPTY_MODELS_ERROR: &str = "未获取到模型列表（该厂商可能不支持 /models 端点）";
+const EMPTY_MODELS_ERROR: &str = "服务商没有返回模型，可手动输入模型 ID";
 
 /// 当前异步操作。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,8 +25,6 @@ pub enum Busy {
     Idle,
     /// 正在获取模型列表。
     Fetch,
-    /// 正在测试首个模型延迟。
-    Latency,
     /// 正在保存 Provider 配置。
     Save,
 }
@@ -45,12 +42,12 @@ pub struct ProviderRequest {
     pub protocol: String,
 }
 
-/// 提交给配置合并层的 Provider 与已选模型。
+/// 提交给配置合并层的 Provider 与完整模型目录。
 #[derive(Clone, Debug)]
 pub struct ProviderSubmission {
     /// 要写入配置的 Provider。
     pub provider: ProviderConfig,
-    /// 已选中的模型，顺序决定默认模型。
+    /// 服务商返回的全部模型。
     pub models: Vec<ModelInfo>,
 }
 
@@ -60,6 +57,8 @@ pub struct ProviderForm {
     custom_protocol: String,
     /// 当前预设 ID；自定义服务使用 `custom`。
     pub preset: Option<String>,
+    /// 自定义服务商的显示名称。
+    pub name: String,
     /// 当前协议 ID。
     pub protocol: String,
     /// Provider Base URL。
@@ -74,10 +73,6 @@ pub struct ProviderForm {
     pub max_tokens_field: String,
     /// 用户是否改过 Compat 字段。
     pub compat_edited: bool,
-    /// 最近一次成功拉取的模型列表。
-    pub models: Vec<ModelInfo>,
-    /// 当前选中的模型原始 ID。
-    pub selected: BTreeSet<String>,
     /// 最近一次可展示的错误。
     pub error: Option<String>,
     /// 当前异步操作。
@@ -98,6 +93,7 @@ impl ProviderForm {
         Self {
             custom_protocol: DEFAULT_PROTOCOL.to_string(),
             preset: None,
+            name: String::new(),
             protocol: DEFAULT_PROTOCOL.to_string(),
             url: String::new(),
             key: String::new(),
@@ -105,8 +101,6 @@ impl ProviderForm {
             thinking_format: DEFAULT_THINKING_FORMAT.to_string(),
             max_tokens_field: DEFAULT_MAX_TOKENS_FIELD.to_string(),
             compat_edited: false,
-            models: Vec::new(),
-            selected: BTreeSet::new(),
             error: None,
             busy: Busy::Idle,
             revision: 0,
@@ -115,6 +109,19 @@ impl ProviderForm {
 
     /// 选择预设；切换连接目标会使此前请求的结果失效。
     pub fn select_preset(&mut self, id: &str) {
+        if self.preset.as_deref() == Some(id) {
+            return;
+        }
+        self.name.clear();
+        // 切换到其他服务时，不要把上一个服务的密钥带到新的端点。
+        if self
+            .preset
+            .as_deref()
+            .is_some_and(|previous| previous != id)
+        {
+            self.key.clear();
+            self.show_key = false;
+        }
         self.preset = Some(id.to_string());
         if let Some(item) = preset(id) {
             self.protocol = item.protocol.to_string();
@@ -182,19 +189,36 @@ impl ProviderForm {
         }
     }
 
+    /// 仅允许能实际请求的 HTTP(S) 地址，手动添加时也复用此校验。
+    pub fn valid_url(&self) -> bool {
+        reqwest::Url::parse(self.url.trim()).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+        })
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.preset.is_some()
+            && self.valid_url()
+            && !self.key.trim().is_empty()
+            && self.busy == Busy::Idle
+    }
+
     fn request(&self) -> ProviderRequest {
         ProviderRequest {
             revision: self.revision,
-            url: self.url.clone(),
-            key: self.key.clone(),
+            url: self.url.trim().to_owned(),
+            key: self.key.trim().to_owned(),
             protocol: self.protocol.clone(),
         }
     }
 
     fn invalidate_connection(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.models.clear();
-        self.selected.clear();
         self.error = None;
         self.busy = Busy::Idle;
     }

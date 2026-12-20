@@ -59,6 +59,88 @@ fn has_valid_tool_arguments(tool_call: &ToolCall) -> bool {
 }
 
 impl AnthropicProvider {
+    /// 添加时兼容没有模型目录的网关。主动刷新必须拿到服务商的真实响应。
+    pub(super) async fn list_models(
+        base_url: &str,
+        api_key: &str,
+        allow_builtin: bool,
+    ) -> Result<Vec<ModelInfo>, String> {
+        let base = base_url.trim_end_matches('/');
+        let url = format!("{}/v1/models", base.strip_suffix("/v1").unwrap_or(base));
+        let client = super::shared_http_client()?;
+        let mut models = Vec::new();
+        let mut after = None::<String>;
+        let mut cursors = std::collections::HashSet::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut request = client
+                .get(&url)
+                .header("x-api-key", api_key)
+                .header("anthropic-version", ANTHROPIC_VERSION);
+            if let Some(cursor) = &after {
+                request = request.query(&[("after_id", cursor)]);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err("获取模型列表超时".into());
+            }
+            let response = request
+                .timeout(remaining)
+                .send()
+                .await
+                .map_err(|e| format!("请求模型列表失败: {e}"))?;
+            if !response.status().is_success() {
+                if allow_builtin && after.is_none() {
+                    return Ok(builtin_anthropic_models());
+                }
+                return Err(format!(
+                    "HTTP {}: 模型列表请求失败",
+                    response.status().as_u16()
+                ));
+            }
+            let json: Value = response
+                .json()
+                .await
+                .map_err(|e| format!("JSON 解析失败: {e}"))?;
+            let Some(data) = json["data"].as_array() else {
+                if allow_builtin && after.is_none() {
+                    return Ok(builtin_anthropic_models());
+                }
+                return Err("模型列表格式错误".into());
+            };
+            for entry in data {
+                let Some(id) = entry["id"].as_str().filter(|id| !id.trim().is_empty()) else {
+                    continue;
+                };
+                models.push(ModelInfo {
+                    id: id.to_owned(),
+                    provider_id: String::new(),
+                    api_model_id: None,
+                    display_name: id.to_owned(),
+                    context_window: get_context_window(id),
+                    latency_ms: None,
+                    supports_vision: false,
+                    supports_image_generation: false,
+                });
+            }
+            if json["has_more"] != true {
+                break;
+            }
+            let cursor = json["last_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("模型列表缺少分页标识")?;
+            if !cursors.insert(cursor.to_owned()) {
+                return Err("模型列表分页重复".into());
+            }
+            after = Some(cursor.to_owned());
+        }
+        if models.is_empty() && allow_builtin {
+            return Ok(builtin_anthropic_models());
+        }
+        Ok(models)
+    }
+
     /// 将内部消息格式转换为 Anthropic API 格式
     ///
     /// 入参 `messages: &[Message]` 是 `&[Message]`：不可变借用 Message 切片
@@ -948,72 +1030,7 @@ impl LlmProvider for AnthropicProvider {
         api_key: &'a str,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Vec<ModelInfo>, String>> + Send + 'a>>
     {
-        Box::pin(async move {
-            // Anthropic 没有公开的模型列表 API，返回已知模型
-            // 实际应用中可以从配置文件或硬编码列表获取
-            let url = format!("{}/v1/models", base_url.trim_end_matches('/'));
-
-            // 超时设置更短（10s 连接，15s 总超时）—— 列表请求不应该阻塞太久
-            let client = super::shared_http_client()?;
-
-            let response = client
-                .get(&url)
-                .header("x-api-key", api_key)
-                .header("anthropic-version", ANTHROPIC_VERSION)
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await
-                .map_err(|e| format!("请求模型列表失败: {}", e))?;
-
-            // 如果 /v1/models 端点不可用（Anthropic 通常如此），回退到内置列表
-            if !response.status().is_success() {
-                info!(
-                    "[anthropic::fetch_models] /v1/models 不可用 ({}), 使用内置模型列表",
-                    response.status().as_u16()
-                );
-                return Ok(builtin_anthropic_models());
-            }
-
-            // 解析 JSON 响应
-            let body_text = response.text().await.map_err(|e| e.to_string())?;
-            let json: Value =
-                serde_json::from_str(&body_text).map_err(|e| format!("JSON 解析失败: {}", e))?;
-
-            // 遍历 json["data"] 数组，把每项转成 ModelInfo
-            // .as_array()                Option<&Vec<Value>>
-            // .unwrap_or(&vec![])        None 时给空数组引用
-            // .iter()                    Iterator<Item = &Value>
-            // .filter_map(|m| {...})     闭包返回 Option<T>：None 过滤掉，Some 保留
-            //   类似 Java Stream 的 .filter(...).map(...).collect()
-            //   但 filter_map 把两步合并成"既能过滤又能转换"
-            let models: Vec<ModelInfo> = json["data"]
-                .as_array()
-                .unwrap_or(&vec![])
-                .iter()
-                .filter_map(|m| {
-                    // `m["id"].as_str()?`  ? 是"早返回 None"运算符：
-                    //   若 id 字段不是字符串，整个闭包返回 None（被 filter_map 过滤掉）
-                    let id = m["id"].as_str()?;
-                    Some(ModelInfo {
-                        id: id.to_string(),
-                        provider_id: String::new(),
-                        api_model_id: None,
-                        display_name: id.to_string(),
-                        context_window: get_context_window(id),
-                        latency_ms: None,
-                        supports_vision: false,
-                        supports_image_generation: false,
-                    })
-                })
-                .collect();
-
-            // 没解析到模型也用内置列表兜底
-            if models.is_empty() {
-                Ok(builtin_anthropic_models())
-            } else {
-                Ok(models)
-            }
-        })
+        Box::pin(Self::list_models(base_url, api_key, true))
     }
 
     fn test_latency<'a>(
@@ -1167,6 +1184,94 @@ mod tests {
             }
             request.extend_from_slice(&chunk[..count]);
         }
+    }
+
+    // 同时验证请求使用保存的凭据、路径与游标，避免测试只断言解析后的模型名称。
+    async fn serve_catalog(pages: Vec<(&'static str, u16, &'static str)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for (expected, status, body) in pages {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0; 1024];
+                while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let count = socket.read(&mut chunk).await.unwrap();
+                    assert!(count > 0);
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                let request = String::from_utf8(bytes).unwrap();
+                assert!(request.starts_with(&format!("GET {expected} HTTP/")));
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-api-key: catalog-test\r\n")
+                );
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        format!("http://{address}/v1/")
+    }
+
+    #[tokio::test]
+    async fn live_catalog_requests_follow_anthropic_cursor() {
+        let url = serve_catalog(vec![
+            (
+                "/v1/models",
+                200,
+                r#"{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}"#,
+            ),
+            (
+                "/v1/models?after_id=first",
+                200,
+                r#"{"data":[{"id":"next"}],"has_more":false}"#,
+            ),
+        ])
+        .await;
+        let models = AnthropicProvider::list_models(&url, "catalog-test", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["first", "next"]
+        );
+    }
+
+    #[tokio::test]
+    async fn live_catalog_never_substitutes_builtin_models_or_partial_results() {
+        let url = serve_catalog(vec![
+            ("/v1/models", 401, r#"{"error":"sensitive response"}"#),
+            ("/v1/models", 200, r#"{"data":[]}"#),
+            (
+                "/v1/models",
+                200,
+                r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#,
+            ),
+            (
+                "/v1/models?after_id=a",
+                200,
+                r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#,
+            ),
+            ("/v1/models", 404, "{}"),
+        ])
+        .await;
+        let fetch = || AnthropicProvider::list_models(&url, "catalog-test", false);
+        let error = fetch().await.unwrap_err();
+        assert!(error.starts_with("HTTP 401:") && !error.contains("sensitive"));
+        assert!(fetch().await.unwrap().is_empty());
+        assert!(fetch().await.unwrap_err().contains("分页重复"));
+        // 首次添加时仍然支持没有列表接口的网关。
+        assert!(
+            !AnthropicProvider
+                .fetch_models(&url, "catalog-test")
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     async fn serve_anthropic_error() -> String {
